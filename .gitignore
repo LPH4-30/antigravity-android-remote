@@ -1,0 +1,33 @@
+# Secrets & local runtime data (NEVER commit)
+.env
+**/.env
+**/.data/
+*.pem
+*.key
+*.jks
+*.keystore
+google-services.json
+
+# Deployment archives & build artifacts
+relay-deploy-*.zip
+*.apk
+*.aab
+
+# Node.js
+**/node_modules/
+npm-debug.log*
+
+# Android / Gradle / IDE
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+.idea/
+*.iml
+.vscode/
+
+# OS & temp files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

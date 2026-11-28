@@ -1,0 +1,18 @@
+{
+  "name": "antigravity-bridge",
+  "version": "1.0.0",
+  "description": "Desktop Companion Bridge for Antigravity Android Remote Control",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.18.0"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-relay",
+  "version": "1.0.0",
+  "description": "Self-hosted Remote Relay & Auth Server for Antigravity Android Remote",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
