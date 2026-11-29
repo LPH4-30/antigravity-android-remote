@@ -129,6 +129,7 @@ private val redundantImagePlaceholderRegex = Regex("""^\[上传了\s*\d+\s*张�
 fun MessageBubbleItem(
     message: ChatMessageDto,
     onOpenSwarmUi: ((String?) -> Unit)? = null,
+    onLinkClick: ((String) -> Unit)? = null,
     imageBaseUrl: String = "",
     imageToken: String = "",
     onImageClick: ((MessageAttachmentDto) -> Unit)? = null,
@@ -263,7 +264,8 @@ fun MessageBubbleItem(
                     if (displayText.isNotBlank()) {
                         MarkdownMessageText(
                             text = displayText,
-                            onOpenSwarmUi = onOpenSwarmUi
+                            onOpenSwarmUi = onOpenSwarmUi,
+                            onLinkClick = onLinkClick
                         )
                     } else if (message.status == "streaming") {
                         Row(

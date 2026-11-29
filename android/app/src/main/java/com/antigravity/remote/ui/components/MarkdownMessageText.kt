@@ -40,12 +40,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -250,7 +253,7 @@ internal fun parseMarkdownBlocks(raw: String, isAssistant: Boolean = false): Lis
 }
 
 private val inlineMarkdownRegex = Regex(
-    """(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|\[[^\]\n]+?\]\([^)\n]+?\)|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*))"""
+    """(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|\[[^\]\n]+?\]\([^)\n]+?\)|https?://[^\s<>()\[\]"'，。！？；：、]+|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*))"""
 )
 
 internal fun parseInlineTokens(text: String): List<InlineToken> {
@@ -280,6 +283,14 @@ internal fun parseInlineTokens(text: String): List<InlineToken> {
                 val url = tokenStr.substring(sep + 2, tokenStr.length - 1)
                 tokens.add(InlineToken.Link(label, url))
             }
+            tokenStr.startsWith("http://", ignoreCase = true) ||
+                tokenStr.startsWith("https://", ignoreCase = true) -> {
+                val trimmedUrl = tokenStr.trimEnd('.', ',', ';', ':', '!', '?', ')')
+                tokens.add(InlineToken.Link(trimmedUrl, trimmedUrl))
+                if (trimmedUrl.length < tokenStr.length) {
+                    tokens.add(InlineToken.Plain(tokenStr.substring(trimmedUrl.length)))
+                }
+            }
             tokenStr.startsWith("*") && tokenStr.endsWith("*") && tokenStr.length >= 2 -> {
                 tokens.add(InlineToken.Italic(tokenStr.substring(1, tokenStr.length - 1)))
             }
@@ -299,10 +310,12 @@ private fun buildStyledInlineText(
     raw: String,
     inlineCodeBg: Color,
     inlineCodeFg: Color,
-    linkColor: Color
+    linkColor: Color,
+    fileLinkColor: Color = linkColor,
+    onLinkClick: ((String) -> Unit)? = null
 ): AnnotatedString {
     val tokens = remember(raw) { parseInlineTokens(raw) }
-    return remember(tokens, inlineCodeBg, inlineCodeFg, linkColor) {
+    return remember(tokens, inlineCodeBg, inlineCodeFg, linkColor, fileLinkColor, onLinkClick) {
         buildAnnotatedString {
             for (token in tokens) {
                 when (token) {
@@ -327,14 +340,28 @@ private fun buildStyledInlineText(
                     ) {
                         append(" ${token.text} ")
                     }
-                    is InlineToken.Link -> withStyle(
-                        SpanStyle(
-                            color = linkColor,
-                            fontWeight = FontWeight.Medium,
+                    is InlineToken.Link -> {
+                        val isFileLink = token.url.startsWith("file://", ignoreCase = true)
+                        val spanStyle = SpanStyle(
+                            color = if (isFileLink) fileLinkColor else linkColor,
+                            fontWeight = FontWeight.SemiBold,
                             textDecoration = TextDecoration.Underline
                         )
-                    ) {
-                        append(token.label)
+                        if (onLinkClick != null) {
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = token.url,
+                                    styles = TextLinkStyles(style = spanStyle),
+                                    linkInteractionListener = { onLinkClick(token.url) }
+                                )
+                            ) {
+                                append(token.label)
+                            }
+                        } else {
+                            withStyle(spanStyle) {
+                                append(token.label)
+                            }
+                        }
                     }
                 }
             }
@@ -348,7 +375,8 @@ fun MarkdownMessageText(
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
     isAssistant: Boolean = true,
-    onOpenSwarmUi: ((String?) -> Unit)? = null
+    onOpenSwarmUi: ((String?) -> Unit)? = null,
+    onLinkClick: ((String) -> Unit)? = null
 ) {
     val palette = LocalPlayfulPalette.current
     val blocks = remember(text, isAssistant) { parseMarkdownBlocks(text, isAssistant = isAssistant) }
@@ -374,7 +402,9 @@ fun MarkdownMessageText(
                             raw = block.text,
                             inlineCodeBg = palette.inlineCodeBg,
                             inlineCodeFg = palette.coral,
-                            linkColor = palette.sky
+                            linkColor = palette.sky,
+                            fileLinkColor = palette.coral,
+                            onLinkClick = onLinkClick
                         )
                         Text(
                             text = annotated,
@@ -389,7 +419,9 @@ fun MarkdownMessageText(
                             raw = block.text,
                             inlineCodeBg = palette.inlineCodeBg,
                             inlineCodeFg = palette.coral,
-                            linkColor = palette.sky
+                            linkColor = palette.sky,
+                            fileLinkColor = palette.coral,
+                            onLinkClick = onLinkClick
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -415,7 +447,9 @@ fun MarkdownMessageText(
                             raw = block.text,
                             inlineCodeBg = palette.inlineCodeBg,
                             inlineCodeFg = palette.coral,
-                            linkColor = palette.sky
+                            linkColor = palette.sky,
+                            fileLinkColor = palette.coral,
+                            onLinkClick = onLinkClick
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -441,7 +475,9 @@ fun MarkdownMessageText(
                             raw = block.text,
                             inlineCodeBg = palette.inlineCodeBg,
                             inlineCodeFg = palette.coral,
-                            linkColor = palette.sky
+                            linkColor = palette.sky,
+                            fileLinkColor = palette.coral,
+                            onLinkClick = onLinkClick
                         )
                         Row(
                             modifier = Modifier
@@ -481,7 +517,9 @@ fun MarkdownMessageText(
                             raw = block.text,
                             inlineCodeBg = palette.inlineCodeBg,
                             inlineCodeFg = palette.coral,
-                            linkColor = palette.sky
+                            linkColor = palette.sky,
+                            fileLinkColor = palette.coral,
+                            onLinkClick = onLinkClick
                         )
                         Text(
                             text = annotated,

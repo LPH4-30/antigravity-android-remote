@@ -3,6 +3,8 @@ package com.antigravity.remote.data.network
 import com.antigravity.remote.data.model.CancelSessionResponse
 import com.antigravity.remote.data.model.ConfirmRequest
 import com.antigravity.remote.data.model.CreateSessionRequest
+import com.antigravity.remote.data.model.CreateWorkspaceRequest
+import com.antigravity.remote.data.model.CreateWorkspaceResponse
 import com.antigravity.remote.data.model.DeleteSessionResponse
 import com.antigravity.remote.data.model.ErrorEnvelope
 import com.antigravity.remote.data.model.FileDiffResponse
@@ -11,7 +13,10 @@ import com.antigravity.remote.data.model.MessageAttachmentDto
 import com.antigravity.remote.data.model.ModelsResponse
 import com.antigravity.remote.data.model.PairRequest
 import com.antigravity.remote.data.model.PairResponse
+import com.antigravity.remote.data.model.PauseResumeSessionResponse
 import com.antigravity.remote.data.model.ProtocolJson
+import com.antigravity.remote.data.model.ResolveApprovalRequest
+import com.antigravity.remote.data.model.ResolveApprovalResponse
 import com.antigravity.remote.data.model.RevokeRequest
 import com.antigravity.remote.data.model.RevokeResponse
 import com.antigravity.remote.data.model.SendMessageRequest
@@ -26,6 +31,8 @@ import com.antigravity.remote.data.model.TasksResponse
 import com.antigravity.remote.data.model.TerminalLogsResponse
 import com.antigravity.remote.data.model.UpdateBudgetRequestDto
 import com.antigravity.remote.data.model.UpdateBudgetResponseDto
+import com.antigravity.remote.data.model.UpdateExecutionPolicyRequest
+import com.antigravity.remote.data.model.UpdateExecutionPolicyResponse
 import com.antigravity.remote.data.model.UploadAttachmentRequest
 import com.antigravity.remote.data.model.UploadAttachmentResponse
 import com.antigravity.remote.data.model.UsageMetricsResponseDto
@@ -57,6 +64,12 @@ interface BridgeApiClient {
     suspend fun pair(baseUrl: String, code: String, deviceName: String): Result<PairResponse>
     suspend fun revoke(baseUrl: String, token: String, confirmed: Boolean = true): Result<RevokeResponse>
     suspend fun listWorkspaces(baseUrl: String, token: String): Result<WorkspacesResponse>
+    suspend fun createWorkspace(
+        baseUrl: String,
+        token: String,
+        parentPath: String?,
+        name: String
+    ): Result<CreateWorkspaceResponse> = Result.failure(UnsupportedOperationException("Not implemented"))
     suspend fun listModels(baseUrl: String, token: String): Result<ModelsResponse>
     suspend fun listSessions(baseUrl: String, token: String, source: String = "all"): Result<SessionsListResponse>
     suspend fun createSession(
@@ -64,7 +77,8 @@ interface BridgeApiClient {
         token: String,
         workspacePath: String?,
         model: String?,
-        title: String?
+        title: String?,
+        executionPolicy: String? = null
     ): Result<SessionDetailResponse>
     suspend fun getSession(baseUrl: String, token: String, sessionId: String): Result<SessionDetailResponse>
     suspend fun uploadAttachment(
@@ -81,7 +95,8 @@ interface BridgeApiClient {
         sessionId: String,
         content: String,
         model: String? = null,
-        attachments: List<MessageAttachmentDto> = emptyList()
+        attachments: List<MessageAttachmentDto> = emptyList(),
+        executionPolicy: String? = null
     ): Result<SendMessageResponse>
     suspend fun takeoverSession(
         baseUrl: String,
@@ -89,15 +104,45 @@ interface BridgeApiClient {
         desktopSessionId: String,
         content: String,
         model: String? = null,
-        attachments: List<MessageAttachmentDto> = emptyList()
+        attachments: List<MessageAttachmentDto> = emptyList(),
+        executionPolicy: String? = null
     ): Result<TakeoverSessionResponse> =
         Result.failure(UnsupportedOperationException("takeoverSession not implemented"))
+    suspend fun updateExecutionPolicy(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        executionPolicy: String
+    ): Result<UpdateExecutionPolicyResponse> =
+        Result.failure(UnsupportedOperationException("updateExecutionPolicy not implemented"))
+    suspend fun resolveApproval(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        approvalId: String,
+        decision: String,
+        switchToTurbo: Boolean = false,
+        reason: String? = null
+    ): Result<ResolveApprovalResponse> =
+        Result.failure(UnsupportedOperationException("resolveApproval not implemented"))
     suspend fun cancelSession(
         baseUrl: String,
         token: String,
         sessionId: String,
         confirmed: Boolean
     ): Result<CancelSessionResponse>
+    suspend fun pauseSession(
+        baseUrl: String,
+        token: String,
+        sessionId: String
+    ): Result<PauseResumeSessionResponse> =
+        Result.failure(UnsupportedOperationException("pauseSession not implemented"))
+    suspend fun resumeSession(
+        baseUrl: String,
+        token: String,
+        sessionId: String
+    ): Result<PauseResumeSessionResponse> =
+        Result.failure(UnsupportedOperationException("resumeSession not implemented"))
     suspend fun deleteSession(
         baseUrl: String,
         token: String,
@@ -110,6 +155,12 @@ interface BridgeApiClient {
         sessionId: String,
         confirmed: Boolean
     ): Result<DeleteSessionResponse> = deleteSession(baseUrl, token, sessionId, confirmed)
+    suspend fun readDocument(
+        baseUrl: String,
+        token: String,
+        pathOrUri: String
+    ): Result<ReadDocumentResponseDto> =
+        Result.failure(UnsupportedOperationException("readDocument not implemented"))
     suspend fun getWorkspaceChanges(
         baseUrl: String,
         token: String,
@@ -129,6 +180,11 @@ interface BridgeApiClient {
     ): Result<TerminalLogsResponse>
     suspend fun getTasks(baseUrl: String, token: String): Result<TasksResponse>
     suspend fun getUsageMetrics(baseUrl: String, token: String): Result<UsageMetricsResponseDto>
+    suspend fun getUsageMetrics(
+        baseUrl: String,
+        token: String,
+        forceRefresh: Boolean
+    ): Result<UsageMetricsResponseDto> = getUsageMetrics(baseUrl, token)
     suspend fun updateWeeklyBudget(
         baseUrl: String,
         token: String,
@@ -204,6 +260,21 @@ class OkHttpBridgeApiClient(
     override suspend fun listWorkspaces(baseUrl: String, token: String): Result<WorkspacesResponse> =
         executeJson(baseUrl, "/api/workspaces", token = token, method = "GET")
 
+    override suspend fun createWorkspace(
+        baseUrl: String,
+        token: String,
+        parentPath: String?,
+        name: String
+    ): Result<CreateWorkspaceResponse> {
+        val body = ProtocolJson.encodeToString(
+            CreateWorkspaceRequest(
+                parentPath = parentPath?.takeIf { it.isNotBlank() },
+                name = name.trim()
+            )
+        )
+        return executeJson(baseUrl, "/api/workspaces", token = token, method = "POST", bodyJson = body)
+    }
+
     override suspend fun listModels(baseUrl: String, token: String): Result<ModelsResponse> =
         executeJson(baseUrl, "/api/models", token = token, method = "GET")
 
@@ -225,13 +296,15 @@ class OkHttpBridgeApiClient(
         token: String,
         workspacePath: String?,
         model: String?,
-        title: String?
+        title: String?,
+        executionPolicy: String?
     ): Result<SessionDetailResponse> {
         val body = ProtocolJson.encodeToString(
             CreateSessionRequest(
                 workspacePath = workspacePath,
                 model = model,
-                title = title?.takeIf { it.isNotBlank() }
+                title = title?.takeIf { it.isNotBlank() },
+                executionPolicy = executionPolicy?.takeIf { it.isNotBlank() }
             )
         )
         return executeJson(baseUrl, "/api/sessions", token = token, method = "POST", bodyJson = body)
@@ -279,12 +352,14 @@ class OkHttpBridgeApiClient(
         sessionId: String,
         content: String,
         model: String?,
-        attachments: List<MessageAttachmentDto>
+        attachments: List<MessageAttachmentDto>,
+        executionPolicy: String?
     ): Result<SendMessageResponse> {
         val body = ProtocolJson.encodeToString(
             SendMessageRequest(
                 content = content,
                 model = model,
+                executionPolicy = executionPolicy?.takeIf { it.isNotBlank() },
                 attachments = attachments.takeIf { it.isNotEmpty() }
             )
         )
@@ -303,18 +378,63 @@ class OkHttpBridgeApiClient(
         desktopSessionId: String,
         content: String,
         model: String?,
-        attachments: List<MessageAttachmentDto>
+        attachments: List<MessageAttachmentDto>,
+        executionPolicy: String?
     ): Result<TakeoverSessionResponse> {
         val body = ProtocolJson.encodeToString(
             SendMessageRequest(
                 content = content,
                 model = model,
+                executionPolicy = executionPolicy?.takeIf { it.isNotBlank() },
                 attachments = attachments.takeIf { it.isNotEmpty() }
             )
         )
         return executeJson(
             baseUrl = baseUrl,
             path = "/api/sessions/$desktopSessionId/takeover",
+            token = token,
+            method = "POST",
+            bodyJson = body
+        )
+    }
+
+    override suspend fun updateExecutionPolicy(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        executionPolicy: String
+    ): Result<UpdateExecutionPolicyResponse> {
+        val body = ProtocolJson.encodeToString(
+            UpdateExecutionPolicyRequest(executionPolicy = executionPolicy)
+        )
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/api/sessions/$sessionId/policy",
+            token = token,
+            method = "PUT",
+            bodyJson = body
+        )
+    }
+
+    override suspend fun resolveApproval(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        approvalId: String,
+        decision: String,
+        switchToTurbo: Boolean,
+        reason: String?
+    ): Result<ResolveApprovalResponse> {
+        val body = ProtocolJson.encodeToString(
+            ResolveApprovalRequest(
+                decision = decision,
+                switchToTurbo = switchToTurbo,
+                reason = reason?.takeIf { it.isNotBlank() }
+            )
+        )
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/api/sessions/$sessionId/approvals/$approvalId",
             token = token,
             method = "POST",
             bodyJson = body
@@ -336,6 +456,32 @@ class OkHttpBridgeApiClient(
             bodyJson = body
         )
     }
+
+    override suspend fun pauseSession(
+        baseUrl: String,
+        token: String,
+        sessionId: String
+    ): Result<PauseResumeSessionResponse> =
+        executeJson(
+            baseUrl = baseUrl,
+            path = "/api/sessions/$sessionId/pause",
+            token = token,
+            method = "POST",
+            bodyJson = "{}"
+        )
+
+    override suspend fun resumeSession(
+        baseUrl: String,
+        token: String,
+        sessionId: String
+    ): Result<PauseResumeSessionResponse> =
+        executeJson(
+            baseUrl = baseUrl,
+            path = "/api/sessions/$sessionId/resume",
+            token = token,
+            method = "POST",
+            bodyJson = "{}"
+        )
 
     override suspend fun deleteSession(
         baseUrl: String,
@@ -372,6 +518,19 @@ class OkHttpBridgeApiClient(
             extraHeaders = if (confirmed) mapOf("X-Confirmed" to "true") else emptyMap()
         )
     }
+
+    override suspend fun readDocument(
+        baseUrl: String,
+        token: String,
+        pathOrUri: String
+    ): Result<ReadDocumentResponseDto> =
+        executeJson(
+            baseUrl = baseUrl,
+            path = "/api/files/read",
+            token = token,
+            method = "GET",
+            queryParams = mapOf("path" to pathOrUri)
+        )
 
     override suspend fun getWorkspaceChanges(
         baseUrl: String,
@@ -418,7 +577,19 @@ class OkHttpBridgeApiClient(
         executeJson(baseUrl, "/api/tasks", token = token, method = "GET")
 
     override suspend fun getUsageMetrics(baseUrl: String, token: String): Result<UsageMetricsResponseDto> =
-        executeJson(baseUrl, "/api/metrics/usage", token = token, method = "GET")
+        getUsageMetrics(baseUrl, token, forceRefresh = false)
+
+    override suspend fun getUsageMetrics(
+        baseUrl: String,
+        token: String,
+        forceRefresh: Boolean
+    ): Result<UsageMetricsResponseDto> =
+        executeJson(
+            baseUrl,
+            if (forceRefresh) "/api/metrics/usage?refresh=1" else "/api/metrics/usage",
+            token = token,
+            method = "GET"
+        )
 
     override suspend fun updateWeeklyBudget(
         baseUrl: String,

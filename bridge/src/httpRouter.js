@@ -4,6 +4,7 @@ import { resolveDesktopMediaFile } from './desktopMonitor.js';
 import { inferModelProvider } from './drivers/base.js';
 import { formatModelDisplayName } from './metricsMonitor.js';
 import { isValidSwarmId } from './swarmMonitor.js';
+import { readReadableDocument, resolveRawFileDownload } from './fileReader.js';
 
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
 const UPLOAD_MAX_BODY_BYTES = 35 * 1024 * 1024; // 35 MB (base64 for up to 25 MB raw)
@@ -118,6 +119,7 @@ export function createHttpHandler({
   uploadManager,
   sessionManager,
   metricsMonitor,
+  quotaProvider,
   swarmMonitor,
   tunnelManager,
   relayClient,
@@ -187,6 +189,7 @@ export function createHttpHandler({
             engine: {
               driver: engineStatus.driver,
               ready: engineStatus.ready,
+              supportsExecutionPolicy: Boolean(engineStatus.supportsExecutionPolicy),
             },
           },
         });
@@ -311,6 +314,44 @@ export function createHttpHandler({
         return;
       }
 
+      // --- Raw File Download for Mobile Document Reader (Bearer header OR ?token= query param) ---
+      if (method === 'GET' && pathname === '/api/files/raw') {
+        const fileDevice =
+          authManager.verifyAuthHeader(req.headers.authorization) ||
+          authManager.verifyToken(url.searchParams.get('token'));
+        if (!fileDevice) {
+          sendError(res, 401, 'UNAUTHORIZED', 'Valid Bearer token required');
+          return;
+        }
+        const rawPath = url.searchParams.get('path') || '';
+        const resolved = resolveRawFileDownload(rawPath, {
+          workspaceRoots: workspaceManager.roots || [],
+          brainDir: config.brainDir,
+        });
+        if (!resolved.ok) {
+          sendError(res, resolved.status, resolved.code, resolved.message);
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': resolved.mimeType,
+          'Content-Length': resolved.size,
+          'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(resolved.name)}`,
+          'Cache-Control': 'private, max-age=300',
+          'X-Content-Type-Options': 'nosniff',
+          'Access-Control-Allow-Origin': '*',
+        });
+        const stream = fs.createReadStream(resolved.path);
+        stream.on('error', () => {
+          if (!res.headersSent) {
+            sendError(res, 500, 'INTERNAL_ERROR', 'Failed to read file');
+          } else {
+            res.destroy();
+          }
+        });
+        stream.pipe(res);
+        return;
+      }
+
       const device = authManager.verifyAuthHeader(req.headers.authorization);
       if (!device) {
         sendError(res, 401, 'UNAUTHORIZED', 'Valid Bearer token required');
@@ -369,13 +410,45 @@ export function createHttpHandler({
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/files/read') {
+        const rawPath = url.searchParams.get('path') || '';
+        const result = readReadableDocument(rawPath, {
+          workspaceRoots: workspaceManager.roots || [],
+          brainDir: config.brainDir,
+        });
+        if (!result.ok) {
+          sendError(res, result.status, result.code, result.message);
+          return;
+        }
+        sendJson(res, 200, { document: result.document });
+        return;
+      }
+
       // --- Workspaces & Models ---
       if (method === 'GET' && pathname === '/api/workspaces') {
         if (desktopMonitor && typeof desktopMonitor.refreshDesktopMetadata === 'function') {
           await desktopMonitor.refreshDesktopMetadata();
         }
         const workspaces = await workspaceManager.listWorkspaces();
-        sendJson(res, 200, { workspaces });
+        const parentRoots =
+          typeof workspaceManager.getAllowedParentRoots === 'function'
+            ? workspaceManager.getAllowedParentRoots()
+            : [];
+        sendJson(res, 200, { workspaces, parentRoots });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/workspaces') {
+        const body = await readJsonBody(req);
+        const result = await workspaceManager.createWorkspaceFolder({
+          parentPath: body?.parentPath,
+          name: body?.name,
+        });
+        if (!result.ok) {
+          sendError(res, result.status, result.code, result.message);
+          return;
+        }
+        sendJson(res, 201, result.data);
         return;
       }
 
@@ -487,7 +560,24 @@ export function createHttpHandler({
           activeBridgeSessions: bridgeStats.activeCount,
           totalBridgeSessions: bridgeStats.totalCount,
         });
-        sendJson(res, 200, metrics);
+        const forceRefresh =
+          url.searchParams.get('refresh') === '1' ||
+          url.searchParams.get('refresh') === 'true';
+        const externalQuota =
+          quotaProvider && typeof quotaProvider.getSnapshot === 'function'
+            ? await quotaProvider.getSnapshot({ forceRefresh })
+            : {
+                configured: false,
+                available: false,
+                mode: 'none',
+                sourceLabel: null,
+                updatedAt: null,
+                stale: false,
+                error: null,
+                aiCredits: null,
+                groups: [],
+              };
+        sendJson(res, 200, { ...metrics, externalQuota });
         return;
       }
 
@@ -545,8 +635,23 @@ export function createHttpHandler({
         return;
       }
 
+      // Dynamic session approval sub-route: POST /api/sessions/:id/approvals/:approvalId
+      const approvalMatch = /^\/api\/sessions\/([^/]+)\/approvals\/([^/]+)$/.exec(pathname);
+      if (approvalMatch && method === 'POST') {
+        const sessionId = decodeURIComponent(approvalMatch[1]);
+        const approvalId = decodeURIComponent(approvalMatch[2]);
+        const body = await readJsonBody(req);
+        const result = sessionManager.resolveApproval(sessionId, approvalId, body);
+        if (!result.ok) {
+          sendError(res, result.status, result.code, result.message);
+          return;
+        }
+        sendJson(res, 200, result.data);
+        return;
+      }
+
       // Dynamic session sub-routes
-      const sessionMatch = /^\/api\/sessions\/([^/]+)(?:\/(messages|cancel|terminal|takeover))?$/.exec(pathname);
+      const sessionMatch = /^\/api\/sessions\/([^/]+)(?:\/(messages|cancel|pause|resume|terminal|takeover|policy))?$/.exec(pathname);
       if (sessionMatch) {
         const sessionId = decodeURIComponent(sessionMatch[1]);
         const sub = sessionMatch[2] || null;
@@ -603,6 +708,26 @@ export function createHttpHandler({
           return;
         }
 
+        if (sub === 'pause' && method === 'POST') {
+          const result = sessionManager.pauseSession(sessionId);
+          if (!result.ok) {
+            sendError(res, result.status, result.code, result.message);
+            return;
+          }
+          sendJson(res, 200, result.data);
+          return;
+        }
+
+        if (sub === 'resume' && method === 'POST') {
+          const result = sessionManager.resumeSession(sessionId);
+          if (!result.ok) {
+            sendError(res, result.status, result.code, result.message);
+            return;
+          }
+          sendJson(res, 200, result.data);
+          return;
+        }
+
         if (sub === 'takeover' && method === 'POST') {
           if (desktopMonitor && typeof desktopMonitor.refreshDesktopMetadata === 'function') {
             await desktopMonitor.refreshDesktopMetadata();
@@ -614,6 +739,17 @@ export function createHttpHandler({
             return;
           }
           sendJson(res, 201, result.data);
+          return;
+        }
+
+        if (sub === 'policy' && method === 'PUT') {
+          const body = await readJsonBody(req);
+          const result = sessionManager.setExecutionPolicy(sessionId, body);
+          if (!result.ok) {
+            sendError(res, result.status, result.code, result.message);
+            return;
+          }
+          sendJson(res, 200, result.data);
           return;
         }
 
