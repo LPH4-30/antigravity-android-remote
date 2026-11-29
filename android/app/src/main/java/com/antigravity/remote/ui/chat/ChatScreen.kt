@@ -1043,7 +1043,7 @@ private fun CompactChatQuotaStrip(
 
     if (!expanded) {
         val compactSummary = pools.joinToString("  ·  ") { p ->
-            "${p.label} ${p.pct5h.toInt()}%/${p.pctWeek.toInt()}%"
+            "${p.label} 5h ${p.pct5h.toInt()}% 周${p.pctWeek.toInt()}%"
         }
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f),

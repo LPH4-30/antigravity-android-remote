@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -120,6 +121,10 @@ fun AntigravityRoot(
             val chatListState = rememberLazyListState()
             var monitorSelectedTab by rememberSaveable { mutableIntStateOf(0) }
             val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+            BackHandler(enabled = drawerState.isOpen) {
+                scope.launch { drawerState.close() }
+            }
 
             ModalNavigationDrawer(
                 drawerState = drawerState,

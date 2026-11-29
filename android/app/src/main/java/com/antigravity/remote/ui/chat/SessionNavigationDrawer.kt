@@ -703,6 +703,7 @@ private fun DrawerQuotaSummaryCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalPlayfulPalette.current
+    val ext = usageMetrics.externalQuota?.takeIf { it.available && it.groups.isNotEmpty() }
     val groups = remember(usageMetrics) { TokenFormatter.resolveModelGroups(usageMetrics) }
     val countdown = TokenFormatter.formatShortResetCountdown(usageMetrics.week.weekResetAt)
 
@@ -726,7 +727,7 @@ private fun DrawerQuotaSummaryCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "模型分组用量",
+                    text = if (ext != null) "实时剩余额度" else "模型分组估算",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1
@@ -735,8 +736,22 @@ private fun DrawerQuotaSummaryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    val headerHint = if (ext != null) {
+                        val rawReset = ext.groups.firstOrNull()?.window5h?.resetAt
+                            ?: ext.groups.firstOrNull()?.weekly?.resetAt
+                        val shortTs = rawReset?.trim()?.let { ts ->
+                            if (ts.length >= 16 && ts[4] == '-' && ts[7] == '-') {
+                                "${ts.substring(5, 10)} ${ts.substring(11, 16)}"
+                            } else {
+                                ts
+                            }
+                        }
+                        if (!shortTs.isNullOrBlank()) "刷新 $shortTs" else "查看详情"
+                    } else {
+                        "距重置 $countdown"
+                    }
                     Text(
-                        text = "距重置 $countdown",
+                        text = headerHint,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 10.sp,
                             fontFeatureSettings = "tnum"
@@ -753,74 +768,149 @@ private fun DrawerQuotaSummaryCard(
                 }
             }
 
-            groups.forEach { group ->
-                val isClaudeGpt = group.id == "claude_gpt"
-                val weekRatio = group.week.usedRatio.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
-                val clampedFill = weekRatio.toFloat().coerceIn(0f, 1f)
-                val accentColor = when {
-                    weekRatio >= 0.90 -> palette.rose
-                    weekRatio >= 0.65 -> palette.coral
-                    isClaudeGpt -> palette.lavender
-                    else -> palette.sky
-                }
-                val weekText = TokenFormatter.formatTokens(group.week.totalTokens)
-                val h5Text = TokenFormatter.formatTokens(group.window5h.totalTokens)
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isClaudeGpt) palette.lavender else palette.sky)
-                            )
-                            Text(
-                                text = group.label.ifBlank { group.id },
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Text(
-                            text = "本周 $weekText · 5h $h5Text",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
+            if (ext != null) {
+                ext.groups.forEach { group ->
+                    val isClaudeGpt = group.id == "claude_gpt"
+                    val pct5h = (group.window5h?.remainingPercent ?: group.weekly?.remainingPercent ?: 0.0).coerceIn(0.0, 100.0)
+                    val pctWeek = (group.weekly?.remainingPercent ?: group.window5h?.remainingPercent ?: 0.0).coerceIn(0.0, 100.0)
+                    val clampedFill = (pct5h / 100.0).toFloat().coerceIn(0f, 1f)
+                    val minPct = pct5h.coerceAtMost(pctWeek)
+                    val accentColor = when {
+                        minPct <= 15.0 -> palette.rose
+                        minPct <= 35.0 -> palette.butter
+                        isClaudeGpt -> palette.lavender
+                        else -> palette.sky
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                    ) {
-                        if (clampedFill > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(clampedFill.coerceAtLeast(0.03f))
-                                    .clip(CircleShape)
-                                    .background(accentColor)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(accentColor)
+                                )
+                                Text(
+                                    text = group.label.ifBlank { group.id },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "5h ${pct5h.toInt()}% · 周 ${pctWeek.toInt()}%",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (minPct <= 15.0) palette.rose else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                        ) {
+                            if (clampedFill > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(clampedFill.coerceAtLeast(0.03f))
+                                        .clip(CircleShape)
+                                        .background(accentColor)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                groups.forEach { group ->
+                    val isClaudeGpt = group.id == "claude_gpt"
+                    val weekRatio = group.week.usedRatio.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+                    val clampedFill = weekRatio.toFloat().coerceIn(0f, 1f)
+                    val accentColor = when {
+                        weekRatio >= 0.90 -> palette.rose
+                        weekRatio >= 0.65 -> palette.coral
+                        isClaudeGpt -> palette.lavender
+                        else -> palette.sky
+                    }
+                    val weekText = TokenFormatter.formatTokens(group.week.totalTokens)
+                    val h5Text = TokenFormatter.formatTokens(group.window5h.totalTokens)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isClaudeGpt) palette.lavender else palette.sky)
+                                )
+                                Text(
+                                    text = group.label.ifBlank { group.id },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "本周 $weekText · 5h $h5Text",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                        ) {
+                            if (clampedFill > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(clampedFill.coerceAtLeast(0.03f))
+                                        .clip(CircleShape)
+                                        .background(accentColor)
+                                )
+                            }
                         }
                     }
                 }
