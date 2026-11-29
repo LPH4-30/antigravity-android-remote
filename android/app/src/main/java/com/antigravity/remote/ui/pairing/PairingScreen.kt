@@ -187,12 +187,12 @@ fun PairingScreen(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "登录 Antigravity Remote",
+                                    text = "连接 Antigravity Remote",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "无需配置网络，直连你的专属香港中转服",
+                                    text = "同 Wi-Fi 直接扫码秒连；出门 5G 可登录中转服绑定电脑",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -224,20 +224,22 @@ fun PairingScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (state.isPairing) "正在配对连接…" else "扫码配对电脑",
+                                text = if (state.isPairing) "正在配对连接…" else "局域网扫码配对电脑",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }
 
                         Text(
-                            text = "扫电脑上显示的二维码，不用注册账号即可秒连",
+                            text = "手机与电脑连同一 Wi-Fi，免注册扫电脑终端二维码即可秒连",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Google Sign-In Button
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Google Sign-In Button (for 5G / public remote access)
                         PlayfulPillButton(
                             onClick = {
                                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(viewModel.buildGoogleAuthUrl()))
@@ -257,10 +259,18 @@ fun PairingScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "使用 Google 登录",
+                                text = "使用 Google 登录（支持 5G 公网）",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }
+
+                        Text(
+                            text = "出门 5G 远程使用：登录后点击「绑定新电脑」在电脑运行一条命令即可上线",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         // Self-hosted Email Login link
                         Row(
@@ -459,7 +469,7 @@ fun PairingScreen(
 
             // Server attribution footer
             Text(
-                text = "默认中转服务由 remoteagy.myzixi.xyz 提供 · 你的专属服务器",
+                text = "默认提供公益中转节点（remoteagy.myzixi.xyz，仅加密转发不存储代码与对话），也可在「自建服务器 · 邮箱登录」中切换为你自己部署的中转地址",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp)
