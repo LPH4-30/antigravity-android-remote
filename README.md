@@ -27,8 +27,7 @@
 - **Gemini 风格任务侧边栏**：
   - 顶部实时显示**「运行中任务」呼吸灯与计数**，一眼看清哪些任务正在跑；
   - 支持**按项目 / 按时间**分组、即时搜索、以及全量对话（含桌面对话）的**二次确认安全删除**。
-- **双分组真实用量监控**：按 **Gemini 系列** 与 **Claude / GPT 系列** 拆分为「本周累计 + 近 5 小时滚动窗口」真实本地 Token 消耗统计与缓存命中率，支持自定义分组提醒上限。
-  > **注意**：由于目前技术限制（Antigravity 桌面端尚未开放云端账号实时剩余额度的本地查询接口），手机端暂无法直接获取官方云端的实时剩余百分比；当前展示的均为本机真实对话记录统计的参考消耗，官方精确剩余额度请以电脑端为准，后续如有可行方案会持续更新跟进。
+- **双分组实时用量与官方剩余额度监控**：按 **Gemini 系列** 与 **Claude / GPT 系列** 拆分为「本周 + 近 5 小时」双窗口监控，支持通过官方 `agy` CLI 实时读取账号剩余额度百分比与重置时间，并结合本机真实对话记录统计缓存命中率与自定义提醒上限。
 - **全屏交互式蜂群看板（Swarm）**：支持蜂巢拓扑与提及连线视图、双指缩放、时间线进度与指令展开。
 - **工作区监控**：实时查看 Git 改动（非 Git 目录自动回退最近修改文件）、Diff 对比、以及桌面端终端执行日志。
 - **双通道智能切换 + 多种登录方式**：
@@ -94,6 +93,47 @@ npm start
 2. 复制 `relay/.env.example` 为 `.env`，填写 `RELAY_PUBLIC_URL`（如 `https://your-domain.com`），如需开启 Google 登录再填入 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`（回调地址填 `https://your-domain.com/auth/google/callback`）；
 3. 运行 `bash deploy/deploy.sh` 启动服务并配置开机自启；
 4. 使用 Nginx / 宝塔面板为域名开启 HTTPS 证书，并参考 `relay/deploy/nginx-remoteagy.conf` 配置反向代理（需支持 WebSocket Upgrade）。
+
+---
+
+## 实时额度查看与接入指南
+
+为了保证账号安全与版本长期稳定，本项目**完全采用官方公开能力**，不内置任何读取未公开内部接口的代码：
+
+- **推荐：官方 Antigravity CLI 开箱即用（100% 精准对齐桌面端）**
+  - 只需在电脑上安装官方 Antigravity CLI（Windows PowerShell 执行 `irm https://antigravity.google/cli/install.ps1 | iex`，macOS/Linux 执行 `curl -fsSL https://antigravity.google/cli/install.sh | bash`）；
+  - 官方 CLI 会自动静默复用本机 Antigravity 桌面客户端的统一登录态，电脑端桥接服务启动后会自动识别并定时调用官方 `/usage` 与 `/credits` 命令，手机端监控页、聊天页顶部进度条以及通知栏常驻提醒会自动切换为与桌面端完全一致的真实剩余百分比、刷新时间与 AI 积分。
+- **零配置兜底**：若未安装官方 CLI，手机端会自动回退为基于本机对话记录的「本地估算用量」，并在设置页支持开启「通知栏常驻剩余额度」。
+- **自定义外部数据源（可选）**：如果你希望对接其他自定义数据源，可在启动桥接服务前配置以下任意一个环境变量（优先级高于官方 CLI）：
+  - `BRIDGE_QUOTA_FILE`：指向一个本地 JSON 文件路径（例如 `D:\quota.json`）；
+  - `BRIDGE_QUOTA_URL`：指向本机回环 HTTP 接口（仅允许 `127.0.0.1` 或 `localhost`）；
+  - `BRIDGE_QUOTA_COMMAND`：指向输出标准 JSON 的本机命令。
+
+标准 JSON 格式示例：
+
+```json
+{
+  "updatedAt": "2026-11-29T11:20:00+08:00",
+  "sourceLabel": "本机额度工具",
+  "aiCredits": 0,
+  "groups": [
+    {
+      "id": "gemini",
+      "label": "Gemini 系列",
+      "weekly": { "remainingPercent": 66, "resetAt": "2026-12-03T19:09:00+08:00" },
+      "window5h": { "remainingPercent": 97, "resetAt": "2026-11-29T03:24:00+08:00" }
+    },
+    {
+      "id": "claude_gpt",
+      "label": "Claude / GPT 系列",
+      "weekly": { "remainingPercent": 50, "resetAt": "2026-12-05T21:48:00+08:00" },
+      "window5h": { "remainingPercent": 0, "resetAt": "2026-11-29T02:48:00+08:00" }
+    }
+  ]
+}
+```
+
+当外部文件不存在、超时或格式异常时，桥接服务会自动平滑回退到本地估算模式，不影响聊天与任务同步。未来若 Antigravity 官方开放正式额度查询接口，本项目将第一时间提供原生支持。
 
 ---
 
