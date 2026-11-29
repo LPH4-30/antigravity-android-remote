@@ -3,9 +3,11 @@ import path from 'node:path';
 import { decodeFileUriToPath } from './desktopMonitor.js';
 
 const MAX_TEXT_READ_BYTES = 1024 * 1024; // 1 MB cap for responsive mobile reading
-const MAX_RAW_DOWNLOAD_BYTES = 50 * 1024 * 1024; // 50 MB cap for PDF / Office docs
+const MAX_RAW_DOWNLOAD_BYTES = 200 * 1024 * 1024; // 200 MB cap for MP4 videos & PDF/Office docs
 
 const MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mdx']);
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
+const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v']);
 
 const CODE_EXT_LANG = {
   '.kt': 'kotlin',
@@ -56,7 +58,15 @@ const MIME_MAP = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
   '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
   '.md': 'text/markdown; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
 };
@@ -152,8 +162,27 @@ export function readReadableDocument(rawInput, { workspaceRoots = [], brainDir =
   const downloadUrl = `/api/files/raw?path=${encodeURIComponent(resolved.path)}`;
 
   const isMarkdown = MARKDOWN_EXTS.has(ext);
+  const isImage = IMAGE_EXTS.has(ext);
+  const isVideo = VIDEO_EXTS.has(ext);
   const codeLang = CODE_EXT_LANG[ext] || null;
   const isText = TEXT_EXTS.has(ext) || baseUpper === 'LICENSE' || baseUpper === 'README' || baseUpper === 'DOCKERFILE';
+
+  if (isImage || isVideo) {
+    return {
+      ok: true,
+      document: {
+        kind: isImage ? 'image' : 'video',
+        name: resolved.name,
+        path: resolved.path,
+        size: resolved.size,
+        mimeType,
+        downloadUrl,
+        lineAnchor: resolved.lineAnchor,
+        content: null,
+        truncated: false,
+      },
+    };
+  }
 
   if (!isMarkdown && !codeLang && !isText) {
     return {

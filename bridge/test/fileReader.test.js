@@ -17,12 +17,16 @@ test('fileReader reads workspace Markdown, brain Artifact, binary PDF metadata, 
   const mdFile = path.join(wsDir, 'README.md');
   const envFile = path.join(wsDir, '.env');
   const pdfFile = path.join(wsDir, 'report.pdf');
+  const pngFile = path.join(wsDir, 'demo.png');
+  const mp4File = path.join(wsDir, 'clip.mp4');
   const artifactFile = path.join(brainDir, 'conv-1', 'plan.md');
   const outsideFile = path.join(outsideDir, 'private.txt');
 
   fs.writeFileSync(mdFile, '# Title\n\nHello portable reader!', 'utf8');
   fs.writeFileSync(envFile, 'SECRET=123', 'utf8');
   fs.writeFileSync(pdfFile, Buffer.from('%PDF-1.4 fake pdf'));
+  fs.writeFileSync(pngFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.writeFileSync(mp4File, Buffer.from('fake-mp4-bytes'));
   fs.writeFileSync(artifactFile, '## Plan\n- Step 1', 'utf8');
   fs.writeFileSync(outsideFile, 'do not leak', 'utf8');
 
@@ -41,12 +45,22 @@ test('fileReader reads workspace Markdown, brain Artifact, binary PDF metadata, 
     assert.equal(artRes.document.kind, 'markdown');
     assert.match(artRes.document.content, /Step 1/);
 
-    // 3. Binary PDF returns downloadUrl without reading raw bytes into JSON
+    // 3. Binary PDF, PNG image, and MP4 video return proper kinds & MIME types
     const pdfRes = readReadableDocument(pdfFile, { workspaceRoots: [wsDir], brainDir });
     assert.equal(pdfRes.ok, true);
     assert.equal(pdfRes.document.kind, 'binary');
     assert.equal(pdfRes.document.mimeType, 'application/pdf');
     assert.ok(pdfRes.document.downloadUrl.startsWith('/api/files/raw?path='));
+
+    const pngRes = readReadableDocument(pngFile, { workspaceRoots: [wsDir], brainDir });
+    assert.equal(pngRes.ok, true);
+    assert.equal(pngRes.document.kind, 'image');
+    assert.equal(pngRes.document.mimeType, 'image/png');
+
+    const mp4Res = readReadableDocument(mp4File, { workspaceRoots: [wsDir], brainDir });
+    assert.equal(mp4Res.ok, true);
+    assert.equal(mp4Res.document.kind, 'video');
+    assert.equal(mp4Res.document.mimeType, 'video/mp4');
 
     // 4. Blocks .env even inside workspace
     const envRes = resolveSafeReadablePath(envFile, { workspaceRoots: [wsDir], brainDir });

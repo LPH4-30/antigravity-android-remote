@@ -1,12 +1,17 @@
 package com.antigravity.remote.ui.components
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,8 +64,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import com.antigravity.remote.data.network.AuthenticatedImageLoader
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +111,7 @@ fun DocumentReaderSheet(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val apiClient = remember { OkHttpBridgeApiClient() }
+    val imageLoader = remember { AuthenticatedImageLoader() }
 
     val historyStack = remember { mutableStateListOf(initialTarget) }
     val currentTarget = historyStack.lastOrNull() ?: initialTarget
@@ -209,6 +223,8 @@ fun DocumentReaderSheet(
                                     when (doc.kind) {
                                         "markdown" -> "Markdown 文档"
                                         "code" -> doc.language?.uppercase() ?: "代码文件"
+                                        "image" -> "高清图片预览"
+                                        "video" -> "视频播放"
                                         "binary" -> "外部文档"
                                         else -> "纯文本"
                                     }
@@ -400,6 +416,147 @@ fun DocumentReaderSheet(
                                                 ),
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
+                                        }
+                                    }
+                                }
+                                "image" -> {
+                                    var bitmap by remember(doc.downloadUrl) { mutableStateOf<Bitmap?>(null) }
+                                    var imgError by remember(doc.downloadUrl) { mutableStateOf<String?>(null) }
+                                    var scale by remember(doc.downloadUrl) { mutableFloatStateOf(1f) }
+                                    var offset by remember(doc.downloadUrl) { mutableStateOf(Offset.Zero) }
+
+                                    LaunchedEffect(doc.downloadUrl, baseUrl, token) {
+                                        bitmap = null
+                                        imgError = null
+                                        imageLoader.loadBitmap(
+                                            baseUrl = baseUrl,
+                                            token = token,
+                                            attachmentUrl = doc.downloadUrl
+                                        )
+                                            .onSuccess { bitmap = it }
+                                            .onFailure { imgError = it.message ?: "图片加载失败" }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        when {
+                                            bitmap != null -> {
+                                                Image(
+                                                    bitmap = bitmap!!.asImageBitmap(),
+                                                    contentDescription = doc.name,
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .pointerInput(Unit) {
+                                                            detectTransformGestures { _, pan, zoom, _ ->
+                                                                val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                                                scale = nextScale
+                                                                offset = if (nextScale > 1f) offset + pan else Offset.Zero
+                                                            }
+                                                        }
+                                                        .graphicsLayer {
+                                                            scaleX = scale
+                                                            scaleY = scale
+                                                            translationX = offset.x
+                                                            translationY = offset.y
+                                                        }
+                                                )
+                                            }
+                                            imgError != null -> {
+                                                Text(text = imgError!!, color = Color.White)
+                                            }
+                                            else -> {
+                                                CircularProgressIndicator(color = palette.coral)
+                                            }
+                                        }
+
+                                        PlayfulPillButton(
+                                            onClick = {
+                                                val cleanBase = baseUrl.trimEnd('/')
+                                                val sep = if (doc.downloadUrl.contains('?')) "&" else "?"
+                                                val fullUrl = "$cleanBase${doc.downloadUrl}${sep}token=${Uri.encode(token)}"
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl)))
+                                                }
+                                            },
+                                            containerColor = palette.coral,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = 20.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("保存 / 原图打开", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                "video" -> {
+                                    val cleanBase = baseUrl.trimEnd('/')
+                                    val sep = if (doc.downloadUrl.contains('?')) "&" else "?"
+                                    val streamUrl = "$cleanBase${doc.downloadUrl}${sep}token=${Uri.encode(token)}"
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        AndroidView(
+                                            factory = { ctx ->
+                                                VideoView(ctx).apply {
+                                                    val controller = MediaController(ctx)
+                                                    controller.setAnchorView(this)
+                                                    setMediaController(controller)
+                                                    setVideoURI(Uri.parse(streamUrl))
+                                                    setOnPreparedListener { mp ->
+                                                        mp.isLooping = false
+                                                        start()
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f)
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(MaterialTheme.colorScheme.surface)
+                                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "${doc.name} · ${formatFileSize(doc.size)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            PlayfulPillButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                            setDataAndType(Uri.parse(streamUrl), doc.mimeType)
+                                                        }
+                                                        context.startActivity(intent)
+                                                    }
+                                                },
+                                                containerColor = palette.coral,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("系统播放器打开", style = MaterialTheme.typography.labelMedium)
+                                            }
                                         }
                                     }
                                 }

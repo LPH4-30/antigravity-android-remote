@@ -341,7 +341,9 @@ private fun buildStyledInlineText(
                         append(" ${token.text} ")
                     }
                     is InlineToken.Link -> {
-                        val isFileLink = token.url.startsWith("file://", ignoreCase = true)
+                        val isWebLink = token.url.startsWith("http://", ignoreCase = true) ||
+                            token.url.startsWith("https://", ignoreCase = true)
+                        val isFileLink = !isWebLink && token.url.isNotBlank()
                         val spanStyle = SpanStyle(
                             color = if (isFileLink) fileLinkColor else linkColor,
                             fontWeight = FontWeight.SemiBold,

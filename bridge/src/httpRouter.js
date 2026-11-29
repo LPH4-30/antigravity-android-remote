@@ -332,13 +332,36 @@ export function createHttpHandler({
           sendError(res, resolved.status, resolved.code, resolved.message);
           return;
         }
-        res.writeHead(200, {
+        const baseHeaders = {
           'Content-Type': resolved.mimeType,
-          'Content-Length': resolved.size,
           'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(resolved.name)}`,
+          'Accept-Ranges': 'bytes',
           'Cache-Control': 'private, max-age=300',
           'X-Content-Type-Options': 'nosniff',
           'Access-Control-Allow-Origin': '*',
+        };
+        const rangeHeader = req.headers.range;
+        if (rangeHeader && typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+          const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+          if (match) {
+            const start = match[1] ? Number(match[1]) : 0;
+            const end = match[2] ? Math.min(Number(match[2]), resolved.size - 1) : resolved.size - 1;
+            if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < resolved.size) {
+              res.writeHead(206, {
+                ...baseHeaders,
+                'Content-Range': `bytes ${start}-${end}/${resolved.size}`,
+                'Content-Length': end - start + 1,
+              });
+              const stream = fs.createReadStream(resolved.path, { start, end });
+              stream.on('error', () => res.destroy());
+              stream.pipe(res);
+              return;
+            }
+          }
+        }
+        res.writeHead(200, {
+          ...baseHeaders,
+          'Content-Length': resolved.size,
         });
         const stream = fs.createReadStream(resolved.path);
         stream.on('error', () => {

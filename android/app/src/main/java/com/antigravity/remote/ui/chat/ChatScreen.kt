@@ -499,7 +499,7 @@ fun ChatScreen(
                                             )
                                         )
                                     }
-                                } else if (rawUrl.startsWith("file://", ignoreCase = true)) {
+                                } else if (rawUrl.isNotBlank() && !rawUrl.startsWith("sidecar://", ignoreCase = true)) {
                                     activeDocumentUrl = rawUrl
                                 }
                             }
