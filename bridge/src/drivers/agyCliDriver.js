@@ -1,7 +1,30 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { DEFAULT_MODEL_ID, DEFAULT_MODELS } from './base.js';
+import { buildPromptWithAttachments } from './desktopApiDriver.js';
 
 export function detectAgyCli() {
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    candidates.push(path.join(localAppData, 'agy', 'bin', 'agy.exe'));
+  } else {
+    candidates.push(path.join(os.homedir(), '.local', 'bin', 'agy'));
+    candidates.push('/usr/local/bin/agy');
+  }
+
+  for (const candidate of candidates) {
+    try {
+      if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   try {
     const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
     const out = execFileSync(cmd, ['agy'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
@@ -38,14 +61,15 @@ export class AgyCliDriver {
     };
   }
 
-  runTurn({ session, prompt, model, callbacks, signal }) {
+  runTurn({ session, prompt, attachments = [], model, callbacks, signal }) {
     return new Promise((resolve, reject) => {
-      const args = ['--output-format', 'stream-json', '-p', prompt];
+      const effectivePrompt = buildPromptWithAttachments(prompt, attachments);
+      const args = ['--output-format', 'stream-json', '-p', effectivePrompt];
       if (model) {
         args.push('--model', model);
       }
       if (session.externalSessionId) {
-        args.push('--resume', session.externalSessionId);
+        args.push('--conversation', session.externalSessionId);
       }
 
       const child = spawn(this.binaryPath, args, {
@@ -129,8 +153,9 @@ export class AgyCliDriver {
       return;
     }
 
-    if (evt.session_id && !session.externalSessionId) {
-      session.externalSessionId = evt.session_id;
+    const convId = evt.conversation_id || evt.session_id;
+    if (convId && !session.externalSessionId) {
+      session.externalSessionId = String(convId);
     }
 
     const type = String(evt.type || '').toLowerCase();
