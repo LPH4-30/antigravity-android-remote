@@ -45,6 +45,11 @@ export class RelayClient extends EventEmitter {
     this.reconnectTimer = null;
     this.pingTimer = null;
     this.backoffMs = 1500;
+    this.pingIntervalMs = 20_000;
+    this.staleTimeoutMs = 55_000;
+    this.sleepJumpThresholdMs = 45_000;
+    this.lastActivityAt = 0;
+    this.lastTickAt = 0;
     /** @type {Map<string, WebSocket>} */
     this.localSockets = new Map();
   }
@@ -135,8 +140,17 @@ export class RelayClient extends EventEmitter {
 
   _connect() {
     if (this.stopped || !this.enabled) return;
+    if (this.ws) {
+      try {
+        this.ws.terminate();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
     this.status = 'connecting';
     const ws = new WebSocket(this._buildWsUrl(), {
+      handshakeTimeout: 10_000,
       headers: {
         Authorization: `Bearer ${this.hostToken}`,
       },
@@ -144,13 +158,26 @@ export class RelayClient extends EventEmitter {
     this.ws = ws;
 
     ws.on('open', () => {
+      if (this.ws !== ws) return;
       this.backoffMs = 1500;
       this.error = null;
+      const now = Date.now();
+      this.lastActivityAt = now;
+      this.lastTickAt = now;
       this._sendHello();
       this._startPing();
     });
 
+    ws.on('pong', () => {
+      if (this.ws === ws) {
+        this.lastActivityAt = Date.now();
+      }
+    });
+
     ws.on('message', (raw) => {
+      if (this.ws === ws) {
+        this.lastActivityAt = Date.now();
+      }
       let msg;
       try {
         msg = JSON.parse(raw.toString('utf8'));
@@ -161,6 +188,7 @@ export class RelayClient extends EventEmitter {
     });
 
     ws.on('close', (code, reason) => {
+      if (this.ws !== ws && this.ws !== null) return;
       this._stopPing();
       this._closeAllLocalSockets();
       if (this.ws === ws) this.ws = null;
@@ -190,15 +218,43 @@ export class RelayClient extends EventEmitter {
 
   _startPing() {
     this._stopPing();
+    this.lastTickAt = Date.now();
     this.pingTimer = setInterval(() => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const ws = this.ws;
+      if (!ws) return;
+      const now = Date.now();
+      const tickDelta = now - this.lastTickAt;
+      this.lastTickAt = now;
+
+      // Detect OS sleep/hibernate wake-up or half-open silent zombie tunnel
+      const wokeFromSleep = tickDelta > this.pingIntervalMs + this.sleepJumpThresholdMs;
+      const timedOut = this.lastActivityAt > 0 && now - this.lastActivityAt > this.staleTimeoutMs;
+      if (wokeFromSleep || timedOut) {
+        this.error = wokeFromSleep
+          ? 'System wake detected; reconnecting relay tunnel'
+          : 'Relay heartbeat timed out; reconnecting';
+        this.backoffMs = 1000;
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.ping();
+        } catch {
+          // ignore
+        }
         this._send({
           type: 'host.ping',
           lanUrl: this.getLanUrl(),
           engine: this.getEngineName(),
         });
       }
-    }, 25_000);
+    }, this.pingIntervalMs);
   }
 
   _stopPing() {

@@ -66,10 +66,40 @@ try {
         if ((Test-Path `$LogFile) -and ((Get-Item `$LogFile).Length -gt 5MB)) {
             Move-Item -Path `$LogFile -Destination `$OldLogFile -Force -ErrorAction SilentlyContinue
         }
-        Add-Content -Path `$LogFile -Value ("[`$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Starting Antigravity Bridge (port `$Port)...")
-        & `$NodeCmd "src/index.js" *>> `$LogFile
-        `$code = `$LASTEXITCODE
-        Add-Content -Path `$LogFile -Value ("[`$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Bridge exited with code `$code. Restarting in 3s...")
+        `$errLogFile = Join-Path (Split-Path -Parent `$LogFile) 'bridge-autostart.err.log'
+        if ((Test-Path `$errLogFile) -and ((Get-Item `$errLogFile).Length -gt 5MB)) {
+            Remove-Item -Path `$errLogFile -Force -ErrorAction SilentlyContinue
+        }
+        Add-Content -Path `$LogFile -Value ("[`$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Starting Antigravity Bridge (port `$Port)...") -Encoding UTF8
+
+        `$proc = Start-Process -FilePath `$NodeCmd -ArgumentList 'src/index.js' -WorkingDirectory `$BridgeDir -WindowStyle Hidden -PassThru -RedirectStandardOutput `$LogFile -RedirectStandardError `$errLogFile
+        `$startedAt = Get-Date
+        `$consecutiveFailures = 0
+
+        while (-not `$proc.HasExited) {
+            Start-Sleep -Seconds 20
+            if (`$proc.HasExited) { break }
+            if (((Get-Date) - `$startedAt).TotalSeconds -lt 15) { continue }
+            try {
+                `$health = Invoke-RestMethod -Uri "http://127.0.0.1:`$Port/api/health" -TimeoutSec 3 -ErrorAction Stop
+                if (`$health.ok -eq `$true) {
+                    `$consecutiveFailures = 0
+                } else {
+                    `$consecutiveFailures += 1
+                }
+            } catch {
+                `$consecutiveFailures += 1
+            }
+
+            if (`$consecutiveFailures -ge 3) {
+                Add-Content -Path `$LogFile -Value ("[`$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Health watchdog failed 3 times; restarting frozen bridge process...") -Encoding UTF8
+                Stop-Process -Id `$proc.Id -Force -ErrorAction SilentlyContinue
+                break
+            }
+        }
+
+        `$code = if (`$proc.HasExited) { `$proc.ExitCode } else { -1 }
+        Add-Content -Path `$LogFile -Value ("[`$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Bridge exited with code `$code. Restarting in 3s...") -Encoding UTF8
         Start-Sleep -Seconds 3
     }
 } finally {

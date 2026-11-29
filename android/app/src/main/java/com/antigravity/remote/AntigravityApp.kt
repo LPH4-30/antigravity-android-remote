@@ -32,6 +32,7 @@ class AppContainer(context: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var switchJob: Job? = null
     private var lastSyncedConnectionBaseUrl: String? = null
+    private var lastForegroundHandledAtMs: Long = 0L
 
     val credentialsStore: CredentialsStore = EncryptedCredentialsStore(context)
     val apiClient: BridgeApiClient = OkHttpBridgeApiClient()
@@ -99,6 +100,32 @@ class AppContainer(context: Context) {
     private fun inferInitialActiveRoute(): ActiveRoute {
         val creds = credentialsStore.credentials.value ?: return ActiveRoute.LAN
         return if (LanHostPolicy.isLanUrl(creds.baseUrl)) ActiveRoute.LAN else ActiveRoute.REMOTE
+    }
+
+    fun onAppForegrounded() {
+        val creds = credentialsStore.credentials.value ?: return
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastForegroundHandledAtMs
+        if (elapsed < 4_000L) return
+        val wasLongBackground = lastForegroundHandledAtMs > 0L && elapsed >= 45_000L
+        lastForegroundHandledAtMs = now
+
+        val status = wsClient.connectionState.value.status
+        if (status != ConnectionStatus.CONNECTED) {
+            resolveAndConnect(reason = "app_resume_disconnected", forceReconnect = true)
+            return
+        }
+
+        if (wasLongBackground) {
+            appScope.launch {
+                val alive = apiClient.healthWithTimeout(creds.baseUrl, 2_500L).isSuccess
+                if (!alive) {
+                    resolveAndConnect(reason = "app_resume_stale_socket", forceReconnect = true)
+                } else {
+                    monitorViewModel.refreshQuota()
+                }
+            }
+        }
     }
 
     fun resolveAndConnect(reason: String, forceReconnect: Boolean = false) {
