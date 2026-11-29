@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_MODEL_ID, formatUserFacingError } from './drivers/base.js';
+import {
+  DEFAULT_EXECUTION_POLICY,
+  DEFAULT_MODEL_ID,
+  EXECUTION_POLICY_TURBO,
+  formatUserFacingError,
+  normalizeExecutionPolicy,
+} from './drivers/base.js';
 import { formatPreviewText } from './desktopMonitor.js';
 
 const MAX_TERMINAL_ENTRIES = 200;
@@ -26,8 +32,29 @@ export class SessionManager {
     this.wsHub = wsHub;
 
     this.sessions = new Map(); // id -> SessionRecord
-    this.activeRuns = new Map(); // sessionId -> { runId, controller, activeTool, summary }
+    this.activeRuns = new Map(); // sessionId -> { runId, controller, activeTool, summary, control }
+    this.pendingApprovals = new Map(); // sessionId -> Map<approvalId, ApprovalRecord>
     this._loadSessions();
+  }
+
+  _getPendingApprovals(sessionId) {
+    const map = this.pendingApprovals.get(sessionId);
+    return map ? Array.from(map.values()) : [];
+  }
+
+  _clearPendingApprovals(sessionId, decision = 'cancelled') {
+    const map = this.pendingApprovals.get(sessionId);
+    if (!map || map.size === 0) return;
+    const session = this.sessions.get(sessionId);
+    const executionPolicy = normalizeExecutionPolicy(session?.executionPolicy, DEFAULT_EXECUTION_POLICY);
+    for (const approvalId of map.keys()) {
+      this.wsHub.broadcast('session.approval_resolved', sessionId, {
+        approvalId,
+        decision,
+        executionPolicy,
+      });
+    }
+    this.pendingApprovals.delete(sessionId);
   }
 
   _ensureDataDir() {
@@ -42,12 +69,13 @@ export class SessionManager {
       if (parsed && Array.isArray(parsed.sessions)) {
         for (const s of parsed.sessions) {
           if (s && s.id) {
-            // Reset any stale running state from a previous process crash
-            if (s.runState === 'running' || s.runState === 'cancelling') {
+            // Reset any stale running/paused state from a previous process crash
+            if (s.runState === 'running' || s.runState === 'paused' || s.runState === 'cancelling') {
               s.runState = 'idle';
             }
             s.messages = Array.isArray(s.messages) ? s.messages : [];
             s.terminalEntries = Array.isArray(s.terminalEntries) ? s.terminalEntries : [];
+            s.executionPolicy = normalizeExecutionPolicy(s.executionPolicy, DEFAULT_EXECUTION_POLICY);
             this.sessions.set(s.id, s);
           }
         }
@@ -121,6 +149,8 @@ export class SessionManager {
       projectId,
       projectName,
       model: s.model,
+      executionPolicy: normalizeExecutionPolicy(s.executionPolicy, DEFAULT_EXECUTION_POLICY),
+      pendingApprovalCount: this._getPendingApprovals(s.id).length,
       runState: s.runState,
       createdAt: s.createdAt,
       updatedAt: s.updatedAt,
@@ -147,6 +177,7 @@ export class SessionManager {
     return {
       ...this._toSummary(s),
       messages: s.messages,
+      pendingApprovals: this._getPendingApprovals(s.id),
     };
   }
 
@@ -168,7 +199,7 @@ export class SessionManager {
     return items.slice(0, clampedLimit);
   }
 
-  createSession({ workspacePath, model, title, projectId } = {}) {
+  createSession({ workspacePath, model, title, projectId, executionPolicy } = {}) {
     let resolvedWorkspace = this.workspaceManager.getDefaultWorkspace();
     if (workspacePath) {
       resolvedWorkspace = this.workspaceManager.resolveAllowedWorkspace(workspacePath);
@@ -192,6 +223,7 @@ export class SessionManager {
       projectId: meta.projectId,
       projectName: meta.projectName,
       model: String(model || DEFAULT_MODEL_ID),
+      executionPolicy: normalizeExecutionPolicy(executionPolicy, DEFAULT_EXECUTION_POLICY),
       runState: 'idle',
       createdAt: now,
       updatedAt: now,
@@ -220,7 +252,7 @@ export class SessionManager {
     return this.desktopMonitor.getTerminalEntries(sessionId, clamped);
   }
 
-  sendMessage(sessionId, { content, model, attachments } = {}) {
+  sendMessage(sessionId, { content, model, executionPolicy, attachments } = {}) {
     if (sessionId.startsWith('desktop_')) {
       return {
         ok: false,
@@ -265,13 +297,22 @@ export class SessionManager {
       };
     }
 
-    if (this.activeRuns.has(sessionId) || session.runState === 'running' || session.runState === 'cancelling') {
+    if (
+      this.activeRuns.has(sessionId) ||
+      session.runState === 'running' ||
+      session.runState === 'paused' ||
+      session.runState === 'cancelling'
+    ) {
       return { ok: false, status: 409, code: 'SESSION_BUSY', message: 'Session already has an active run' };
     }
 
     const now = new Date().toISOString();
     const activeModel = model ? String(model) : session.model || DEFAULT_MODEL_ID;
     session.model = activeModel;
+    const activePolicy = executionPolicy
+      ? normalizeExecutionPolicy(executionPolicy, session.executionPolicy || DEFAULT_EXECUTION_POLICY)
+      : normalizeExecutionPolicy(session.executionPolicy, DEFAULT_EXECUTION_POLICY);
+    session.executionPolicy = activePolicy;
 
     // Auto-title session from first user prompt if still default
     if (session.messages.length === 0 && (session.title === 'New Session' || session.title === '新会话')) {
@@ -317,6 +358,7 @@ export class SessionManager {
       runId,
       controller,
       activeTool: null,
+      control: null,
       summary: text
         ? `Processing: ${text.slice(0, 80)}`
         : `Processing ${publicAttachments.length} attachment(s)`,
@@ -336,6 +378,7 @@ export class SessionManager {
       assistantMsg,
       prompt: text,
       model: activeModel,
+      executionPolicy: activePolicy,
       attachments: resolvedAttachments,
       runMeta,
     });
@@ -351,9 +394,36 @@ export class SessionManager {
     };
   }
 
-  async _executeRun({ session, assistantMsg, prompt, model, attachments = [], runMeta }) {
+  async _executeRun({ session, assistantMsg, prompt, model, executionPolicy, attachments = [], runMeta }) {
     const sessionId = session.id;
     const callbacks = {
+      onControlReady: (control) => {
+        runMeta.control = control || null;
+      },
+      onApprovalRequired: (approval) => {
+        if (!approval || typeof approval !== 'object') return;
+        const approvalId = String(approval.id || makeId('apr'));
+        const record = {
+          id: approvalId,
+          sessionId,
+          toolCallId: String(approval.toolCallId || ''),
+          toolName: String(approval.toolName || 'run_command'),
+          command: String(approval.command || ''),
+          cwd: String(approval.cwd || session.workspacePath || ''),
+          args: approval.args && typeof approval.args === 'object' ? approval.args : {},
+          createdAt: new Date().toISOString(),
+        };
+        let map = this.pendingApprovals.get(sessionId);
+        if (!map) {
+          map = new Map();
+          this.pendingApprovals.set(sessionId, map);
+        }
+        map.set(approvalId, record);
+        runMeta.summary = `等待审批命令: ${record.command.slice(0, 60)}`;
+        this.wsHub.broadcast('session.approval_required', sessionId, {
+          approval: record,
+        });
+      },
       onDelta: (delta) => {
         if (!delta) return;
         assistantMsg.content += delta;
@@ -494,6 +564,7 @@ export class SessionManager {
         session,
         prompt,
         model,
+        executionPolicy: normalizeExecutionPolicy(executionPolicy || session.executionPolicy, DEFAULT_EXECUTION_POLICY),
         attachments,
         callbacks,
         signal: runMeta.controller.signal,
@@ -540,6 +611,7 @@ export class SessionManager {
         error: cleanError,
       });
     } finally {
+      this._clearPendingApprovals(sessionId, 'cancelled');
       this.activeRuns.delete(sessionId);
       if (this.sessions.has(sessionId)) {
         this._saveSessions();
@@ -548,11 +620,247 @@ export class SessionManager {
   }
 
   /**
+   * Updates per-conversation execution policy (`request_review` | `turbo`) at any time,
+   * both while idle and while an agent run is actively executing.
+   */
+  setExecutionPolicy(sessionId, { executionPolicy } = {}) {
+    if (!sessionId || sessionId.startsWith('desktop_')) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Desktop sessions are read-only; policy can only be changed on bridge sessions',
+      };
+    }
+
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Session not found' };
+    }
+
+    const raw = String(executionPolicy || '').trim().toLowerCase();
+    if (
+      raw !== 'request_review' &&
+      raw !== 'request-review' &&
+      raw !== 'turbo' &&
+      raw !== 'always_proceed' &&
+      raw !== 'always-proceed'
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'BAD_REQUEST',
+        message: 'executionPolicy must be "request_review" or "turbo"',
+      };
+    }
+
+    const nextPolicy = normalizeExecutionPolicy(raw, DEFAULT_EXECUTION_POLICY);
+    session.executionPolicy = nextPolicy;
+    session.updatedAt = new Date().toISOString();
+    this._saveSessions();
+
+    const active = this.activeRuns.get(sessionId);
+    if (active?.control?.setPolicy) {
+      active.control.setPolicy(nextPolicy);
+    }
+
+    if (nextPolicy === EXECUTION_POLICY_TURBO) {
+      this._clearPendingApprovals(sessionId, 'allow');
+    }
+
+    this.wsHub.broadcast('session.policy_changed', sessionId, {
+      executionPolicy: nextPolicy,
+    });
+
+    return {
+      ok: true,
+      data: {
+        ok: true,
+        sessionId,
+        executionPolicy: nextPolicy,
+        session: this._toSummary(session),
+      },
+    };
+  }
+
+  /**
+   * Resolves a pending tool command approval (`allow` | `deny`), optionally
+   * switching the session into Turbo mode at the same time.
+   */
+  resolveApproval(sessionId, approvalId, { decision, allow, switchToTurbo = false, reason = '' } = {}) {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Session not found' };
+    }
+
+    const map = this.pendingApprovals.get(sessionId);
+    const pending = map?.get(approvalId);
+    if (!pending) {
+      return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Pending approval not found or already resolved' };
+    }
+
+    const shouldSwitchToTurbo = switchToTurbo === true;
+    const isAllowed = shouldSwitchToTurbo
+      ? true
+      : decision !== undefined
+        ? String(decision).trim().toLowerCase() === 'allow'
+        : Boolean(allow);
+    const resolvedDecision = isAllowed ? 'allow' : 'deny';
+
+    if (shouldSwitchToTurbo) {
+      this.setExecutionPolicy(sessionId, { executionPolicy: EXECUTION_POLICY_TURBO });
+      return {
+        ok: true,
+        data: {
+          ok: true,
+          sessionId,
+          approvalId,
+          decision: 'allow',
+          executionPolicy: EXECUTION_POLICY_TURBO,
+        },
+      };
+    }
+
+    map.delete(approvalId);
+    if (map.size === 0) {
+      this.pendingApprovals.delete(sessionId);
+    }
+
+    const active = this.activeRuns.get(sessionId);
+    if (active?.control?.resolveApproval) {
+      active.control.resolveApproval({
+        approvalId,
+        allow: isAllowed,
+        reason: String(reason || ''),
+      });
+    }
+
+    const currentPolicy = normalizeExecutionPolicy(session.executionPolicy, DEFAULT_EXECUTION_POLICY);
+    this.wsHub.broadcast('session.approval_resolved', sessionId, {
+      approvalId,
+      decision: resolvedDecision,
+      executionPolicy: currentPolicy,
+    });
+
+    return {
+      ok: true,
+      data: {
+        ok: true,
+        sessionId,
+        approvalId,
+        decision: resolvedDecision,
+        executionPolicy: currentPolicy,
+      },
+    };
+  }
+
+  /**
+   * Pauses an actively running bridge session at the next safe tool boundary.
+   */
+  pauseSession(sessionId) {
+    if (!sessionId || sessionId.startsWith('desktop_')) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Desktop sessions are read-only and cannot be paused via bridge',
+      };
+    }
+
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Session not found' };
+    }
+
+    const active = this.activeRuns.get(sessionId);
+    if (!active) {
+      return { ok: false, status: 409, code: 'NOT_RUNNING', message: 'No active task to pause' };
+    }
+
+    if (!active.control?.setPaused) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'UNSUPPORTED',
+        message: '当前执行引擎不支持远端暂停，请切换官方 Python SDK 模式',
+      };
+    }
+
+    active.control.setPaused(true);
+    session.runState = 'paused';
+    session.updatedAt = new Date().toISOString();
+    this._saveSessions();
+
+    this.wsHub.broadcast('session.state', sessionId, {
+      runState: 'paused',
+      summary: '任务已暂停，等待继续',
+      error: null,
+    });
+
+    return {
+      ok: true,
+      data: {
+        ok: true,
+        sessionId,
+        runState: 'paused',
+        paused: true,
+      },
+    };
+  }
+
+  /**
+   * Resumes a previously paused bridge session.
+   */
+  resumeSession(sessionId) {
+    if (!sessionId || sessionId.startsWith('desktop_')) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Desktop sessions are read-only and cannot be resumed via bridge',
+      };
+    }
+
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Session not found' };
+    }
+
+    const active = this.activeRuns.get(sessionId);
+    if (!active) {
+      return { ok: false, status: 409, code: 'NOT_RUNNING', message: 'No active paused task to resume' };
+    }
+
+    if (active.control?.setPaused) {
+      active.control.setPaused(false);
+    }
+    session.runState = 'running';
+    session.updatedAt = new Date().toISOString();
+    this._saveSessions();
+
+    this.wsHub.broadcast('session.state', sessionId, {
+      runState: 'running',
+      summary: '任务已恢复运行',
+      error: null,
+    });
+
+    return {
+      ok: true,
+      data: {
+        ok: true,
+        sessionId,
+        runState: 'running',
+        paused: false,
+      },
+    };
+  }
+
+  /**
    * Takes over a read-only Desktop session by creating a new interactive bridge
    * session pre-populated with recent cleaned turns and immediately dispatching
    * the user's new message to the active driver.
    */
-  takeoverSession(sessionId, { content, model, attachments } = {}) {
+  takeoverSession(sessionId, { content, model, executionPolicy, attachments } = {}) {
     if (!sessionId || !sessionId.startsWith('desktop_')) {
       return {
         ok: false,
@@ -648,6 +956,7 @@ export class SessionManager {
       projectId: meta.projectId,
       projectName: meta.projectName,
       model: activeModel,
+      executionPolicy: normalizeExecutionPolicy(executionPolicy, DEFAULT_EXECUTION_POLICY),
       runState: 'idle',
       createdAt: now,
       updatedAt: now,
@@ -663,6 +972,7 @@ export class SessionManager {
     const sendResult = this.sendMessage(record.id, {
       content: text,
       model: activeModel,
+      executionPolicy: record.executionPolicy,
       attachments,
     });
     if (!sendResult.ok) {

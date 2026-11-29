@@ -226,7 +226,40 @@ Response `200 OK`:
       "dirtyCount": 3,
       "lastModified": "2026-11-27T16:30:00.000Z"
     }
+  ],
+  "parentRoots": [
+    "d:\\"
   ]
+}
+```
+
+#### `POST /api/workspaces` (Protected)
+Creates (or registers if already existing) a new project folder inside an allowed parent root and persists it to the bridge custom workspace list.
+
+Request:
+```json
+{
+  "parentPath": "d:\\",
+  "name": "my-new-project"
+}
+```
+
+Response `201 Created`:
+```json
+{
+  "workspace": {
+    "id": "ws_9f8e7d6c",
+    "name": "my-new-project",
+    "path": "d:\\my-new-project",
+    "projectId": null,
+    "isGitRepo": false,
+    "branch": null,
+    "dirtyCount": 0,
+    "lastModified": "2026-11-29T11:30:00.000Z"
+  },
+  "alreadyExisted": false,
+  "workspaces": [],
+  "parentRoots": ["d:\\"]
 }
 ```
 
@@ -308,6 +341,8 @@ Field notes:
   "projectId": "9e924c8c-227a-4a57-8f7c-f9d2c05c3f09",
   "projectName": "反重力手机端",
   "model": "gemini-4-neon-medium",
+  "executionPolicy": "request_review",
+  "pendingApprovalCount": 0,
   "runState": "idle",
   "createdAt": "2026-11-27T16:00:00.000Z",
   "updatedAt": "2026-11-27T16:35:00.000Z",
@@ -1034,7 +1069,10 @@ Every pushed event uses the uniform envelope:
 | `session.thinking` | string | `{ "messageId": "msg_a1", "delta": "Analyzing...", "thinking": "Analyzing..." }` |
 | `session.tool_call` | string | `{ "messageId": "msg_a1", "toolCallId": "tc_1", "name": "run_command", "args": {...}, "status": "running" }` |
 | `session.tool_result` | string | `{ "messageId": "msg_a1", "toolCallId": "tc_1", "name": "run_command", "status": "completed" \| "error", "output": "...", "error": null }` |
-| `session.state` | string | `{ "runState": "running" \| "cancelling" \| "idle" \| "completed" \| "error", "messageId": "msg_a1", "summary": "...", "error": null }` |
+| `session.state` | string | `{ "runState": "running" \| "paused" \| "cancelling" \| "idle" \| "completed" \| "error", "messageId": "msg_a1", "summary": "...", "error": null }` |
+| `session.policy_changed` | string | `{ "executionPolicy": "request_review" \| "turbo" }` |
+| `session.approval_required` | string | `{ "approval": { "id": "apr_1", "sessionId": "sess_01", "toolCallId": "tc_1", "toolName": "run_command", "command": "npm test", "cwd": "...", "args": {...}, "createdAt": "..." } }` |
+| `session.approval_resolved` | string | `{ "approvalId": "apr_1", "decision": "allow" \| "deny" \| "cancelled", "executionPolicy": "request_review" \| "turbo" }` |
 | `terminal.log` | string | `{ "entryId": "term_01", "command": "npm test", "stream": "stdout" \| "stderr" \| "meta", "chunk": "...", "exitCode": null, "timestamp": "..." }` |
 | `workspace.changed` | `null` | `{ "workspacePath": "d:\\反重力手机端", "changedFiles": ["bridge/src/server.js"], "timestamp": "..." }` |
 | `ping` | `null` | `{ "ts": 1732725600000 }` |

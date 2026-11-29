@@ -2,10 +2,12 @@ package com.antigravity.remote.ui.chat
 
 import com.antigravity.remote.data.model.ChatMessageDto
 import com.antigravity.remote.data.model.EngineInfo
+import com.antigravity.remote.data.model.ExecutionPolicies
 import com.antigravity.remote.data.model.HealthResponse
 import com.antigravity.remote.data.model.MessageAttachmentDto
 import com.antigravity.remote.data.model.ModelInfo
 import com.antigravity.remote.data.model.ModelsResponse
+import com.antigravity.remote.data.model.PendingApprovalDto
 import com.antigravity.remote.data.model.ProtocolJson
 import com.antigravity.remote.data.model.SessionDetailDto
 import com.antigravity.remote.data.model.SessionSummaryDto
@@ -13,7 +15,10 @@ import com.antigravity.remote.data.model.SessionsListResponse
 import com.antigravity.remote.data.model.ToolCallDto
 import com.antigravity.remote.data.model.WorkspaceInfo
 import com.antigravity.remote.data.model.WorkspacesResponse
+import com.antigravity.remote.data.model.WsApprovalRequiredPayload
+import com.antigravity.remote.data.model.WsApprovalResolvedPayload
 import com.antigravity.remote.data.model.WsEventEnvelope
+import com.antigravity.remote.data.model.WsPolicyChangedPayload
 import com.antigravity.remote.data.model.WsSessionDeltaPayload
 import com.antigravity.remote.data.model.WsSessionStatePayload
 import com.antigravity.remote.data.model.WsSessionThinkingPayload
@@ -62,15 +67,30 @@ data class PendingUploadInput(
     val readBase64: suspend () -> String
 )
 
+data class TaskProgressSnapshot(
+    val sessionId: String,
+    val phase: String, // "starting" | "thinking" | "tool" | "approval" | "responding" | "cancelling"
+    val headline: String,
+    val detail: String = "",
+    val completedSteps: Int = 0,
+    val totalSteps: Int = 0,
+    val startedAtMs: Long = System.currentTimeMillis()
+)
+
 data class ChatUiState(
     val sessions: List<SessionSummaryDto> = emptyList(),
     val activeSession: SessionDetailDto? = null,
     val workspaces: List<WorkspaceInfo> = emptyList(),
+    val workspaceParentRoots: List<String> = emptyList(),
     val models: List<ModelInfo> = emptyList(),
     val defaultModel: String = "",
     val selectedModelId: String? = null,
+    val selectedExecutionPolicy: String = ExecutionPolicies.DEFAULT,
     val engineLabel: String = "",
     val engineReady: Boolean = true,
+    val engineSupportsExecutionPolicy: Boolean = false,
+    val resolvingApprovalIds: Set<String> = emptySet(),
+    val taskProgressBySession: Map<String, TaskProgressSnapshot> = emptyMap(),
     val inputText: String = "",
     val pendingAttachments: List<PendingAttachment> = emptyList(),
     val isLoading: Boolean = false,
@@ -78,6 +98,9 @@ data class ChatUiState(
     val isSending: Boolean = false,
     val showSessionSheet: Boolean = false,
     val showNewSessionDialog: Boolean = false,
+    val showNewFolderDialog: Boolean = false,
+    val isCreatingFolder: Boolean = false,
+    val newFolderError: String? = null,
     val preselectedWorkspacePath: String? = null,
     val pendingDeleteSession: SessionSummaryDto? = null,
     val pendingCancelSessionId: String? = null,
@@ -129,7 +152,10 @@ class ChatViewModel(
             }
 
             val sessions = sessionsRes.getOrNull()?.sessions ?: _uiState.value.sessions
-            val workspaces = workspacesRes.getOrNull()?.workspaces ?: _uiState.value.workspaces
+            val workspacesBody = workspacesRes.getOrNull()
+            val workspaces = workspacesBody?.workspaces ?: _uiState.value.workspaces
+            val parentRoots = workspacesBody?.parentRoots?.takeIf { it.isNotEmpty() }
+                ?: _uiState.value.workspaceParentRoots
             val modelsBody = modelsRes.getOrNull()
             val healthEngine = healthRes.getOrNull()?.engine
             val currentId = _uiState.value.activeSession?.id ?: sessions.firstOrNull()?.id
@@ -138,10 +164,12 @@ class ChatViewModel(
                 state.copy(
                     sessions = sessions,
                     workspaces = workspaces,
+                    workspaceParentRoots = parentRoots,
                     models = modelsBody?.models ?: state.models,
                     defaultModel = modelsBody?.defaultModel ?: state.defaultModel,
                     engineLabel = healthEngine?.let(::mapEngineLabel) ?: state.engineLabel,
                     engineReady = healthEngine?.ready ?: state.engineReady,
+                    engineSupportsExecutionPolicy = healthEngine?.supportsExecutionPolicy ?: state.engineSupportsExecutionPolicy,
                     isLoading = currentId != null,
                     hasLoadedOnce = state.hasLoadedOnce || currentId == null,
                     errorBanner = sessionsRes.exceptionOrNull()?.message
@@ -183,13 +211,57 @@ class ChatViewModel(
                     } else {
                         resp.session
                     }
+                    val resolvedPolicy = if (resp.session.readOnly) {
+                        state.selectedExecutionPolicy
+                    } else {
+                        ExecutionPolicies.normalize(resp.session.executionPolicy)
+                    }
                     val updatedList = state.sessions.map {
                         if (it.id == detailWithModel.id) detailWithModel.toSummary() else it
+                    }
+                    val isDetailRunning = detailWithModel.runState == "running" ||
+                        detailWithModel.runState == "paused" ||
+                        detailWithModel.runState == "cancelling"
+                    val nextProgressMap = if (isDetailRunning) {
+                        val existing = state.taskProgressBySession[detailWithModel.id]
+                        if (existing != null && existing.phase != "paused" && detailWithModel.runState != "paused") {
+                            state.taskProgressBySession
+                        } else {
+                            val inferredStartMs = existing?.startedAtMs ?: parseIsoTimestampMs(
+                                detailWithModel.messages.lastOrNull()?.createdAt
+                                    ?: detailWithModel.updatedAt
+                            ) ?: System.currentTimeMillis()
+                            val phase = when (detailWithModel.runState) {
+                                "paused" -> "paused"
+                                "cancelling" -> "cancelling"
+                                else -> "thinking"
+                            }
+                            val headline = when (detailWithModel.runState) {
+                                "paused" -> "任务已暂停"
+                                "cancelling" -> "正在中止任务…"
+                                else -> "任务正在运行中…"
+                            }
+                            state.taskProgressBySession + (
+                                detailWithModel.id to TaskProgressSnapshot(
+                                    sessionId = detailWithModel.id,
+                                    phase = phase,
+                                    headline = headline,
+                                    detail = if (detailWithModel.runState == "paused") "点击「继续」后将从当前步骤恢复" else "",
+                                    completedSteps = existing?.completedSteps ?: 0,
+                                    totalSteps = existing?.totalSteps ?: 0,
+                                    startedAtMs = inferredStartMs
+                                )
+                            )
+                        }
+                    } else {
+                        state.taskProgressBySession - detailWithModel.id
                     }
                     state.copy(
                         activeSession = detailWithModel,
                         selectedModelId = resolvedModel,
+                        selectedExecutionPolicy = resolvedPolicy,
                         sessions = updatedList,
+                        taskProgressBySession = nextProgressMap,
                         isLoading = false,
                         hasLoadedOnce = true
                     )
@@ -226,6 +298,124 @@ class ChatViewModel(
                 activeSession = updatedActive,
                 sessions = updatedSessions
             )
+        }
+    }
+
+    fun selectExecutionPolicy(policy: String) {
+        val normalized = ExecutionPolicies.normalize(policy)
+        val previousState = _uiState.value
+        val active = previousState.activeSession
+
+        _uiState.update { state ->
+            val currentActive = state.activeSession
+            val updatedActive = if (currentActive != null && !currentActive.readOnly) {
+                currentActive.copy(
+                    executionPolicy = normalized,
+                    pendingApprovals = if (normalized == ExecutionPolicies.TURBO) emptyList() else currentActive.pendingApprovals,
+                    pendingApprovalCount = if (normalized == ExecutionPolicies.TURBO) 0 else currentActive.pendingApprovalCount
+                )
+            } else {
+                currentActive
+            }
+            val updatedSessions = if (currentActive != null && !currentActive.readOnly) {
+                state.sessions.map {
+                    if (it.id == currentActive.id) {
+                        it.copy(
+                            executionPolicy = normalized,
+                            pendingApprovalCount = if (normalized == ExecutionPolicies.TURBO) 0 else it.pendingApprovalCount
+                        )
+                    } else {
+                        it
+                    }
+                }
+            } else {
+                state.sessions
+            }
+            state.copy(
+                selectedExecutionPolicy = normalized,
+                activeSession = updatedActive,
+                sessions = updatedSessions
+            )
+        }
+
+        val creds = credentialsStore.credentials.value ?: return
+        if (active != null && !active.readOnly) {
+            scope.launch {
+                apiClient.updateExecutionPolicy(creds.baseUrl, creds.token, active.id, normalized)
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(errorBanner = err.message ?: "切换命令审批模式失败")
+                        }
+                    }
+            }
+        }
+    }
+
+    fun resolvePendingApproval(
+        approvalId: String,
+        allow: Boolean,
+        switchToTurbo: Boolean = false
+    ) {
+        val creds = credentialsStore.credentials.value ?: return
+        val active = _uiState.value.activeSession ?: return
+        if (approvalId.isBlank() || approvalId in _uiState.value.resolvingApprovalIds) return
+
+        _uiState.update { it.copy(resolvingApprovalIds = it.resolvingApprovalIds + approvalId, errorBanner = null) }
+        val decision = if (allow || switchToTurbo) "allow" else "deny"
+
+        scope.launch {
+            apiClient.resolveApproval(
+                baseUrl = creds.baseUrl,
+                token = creds.token,
+                sessionId = active.id,
+                approvalId = approvalId,
+                decision = decision,
+                switchToTurbo = switchToTurbo
+            )
+                .onSuccess { resp ->
+                    val nextPolicy = ExecutionPolicies.normalize(resp.executionPolicy)
+                    _uiState.update { state ->
+                        val cur = state.activeSession
+                        val updatedActive = if (cur != null && cur.id == active.id) {
+                            val remaining = if (switchToTurbo || nextPolicy == ExecutionPolicies.TURBO) {
+                                emptyList()
+                            } else {
+                                cur.pendingApprovals.filterNot { it.id == approvalId }
+                            }
+                            cur.copy(
+                                executionPolicy = nextPolicy,
+                                pendingApprovals = remaining,
+                                pendingApprovalCount = remaining.size
+                            )
+                        } else {
+                            cur
+                        }
+                        val updatedSessions = state.sessions.map {
+                            if (it.id == active.id) {
+                                it.copy(
+                                    executionPolicy = nextPolicy,
+                                    pendingApprovalCount = updatedActive?.pendingApprovals?.size ?: 0
+                                )
+                            } else {
+                                it
+                            }
+                        }
+                        state.copy(
+                            activeSession = updatedActive,
+                            selectedExecutionPolicy = if (cur?.id == active.id) nextPolicy else state.selectedExecutionPolicy,
+                            sessions = updatedSessions,
+                            resolvingApprovalIds = state.resolvingApprovalIds - approvalId
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            resolvingApprovalIds = it.resolvingApprovalIds - approvalId,
+                            errorBanner = err.message ?: "提交审批结果失败"
+                        )
+                    }
+                }
         }
     }
 
@@ -350,8 +540,69 @@ class ChatViewModel(
         }
     }
 
-    fun createSession(workspacePath: String?, model: String?, title: String?) {
+    fun setNewFolderDialogVisible(visible: Boolean) {
+        _uiState.update {
+            it.copy(
+                showNewFolderDialog = visible,
+                newFolderError = if (visible) null else it.newFolderError
+            )
+        }
+    }
+
+    fun clearNewFolderError() {
+        _uiState.update { it.copy(newFolderError = null) }
+    }
+
+    fun createWorkspaceFolder(
+        parentPath: String?,
+        folderName: String,
+        openNewSessionAfter: Boolean = true
+    ) {
         val creds = credentialsStore.credentials.value ?: return
+        val trimmedName = folderName.trim()
+        if (trimmedName.isBlank()) {
+            _uiState.update { it.copy(newFolderError = "请输入文件夹名称") }
+            return
+        }
+        scope.launch {
+            _uiState.update { it.copy(isCreatingFolder = true, newFolderError = null) }
+            apiClient.createWorkspace(creds.baseUrl, creds.token, parentPath, trimmedName)
+                .onSuccess { resp ->
+                    val nextWorkspaces = resp.workspaces.ifEmpty {
+                        (_uiState.value.workspaces + resp.workspace).distinctBy { it.path.lowercase() }
+                    }
+                    val nextParents = resp.parentRoots.ifEmpty { _uiState.value.workspaceParentRoots }
+                    _uiState.update { state ->
+                        state.copy(
+                            workspaces = nextWorkspaces,
+                            workspaceParentRoots = nextParents,
+                            isCreatingFolder = false,
+                            showNewFolderDialog = false,
+                            newFolderError = null,
+                            preselectedWorkspacePath = if (openNewSessionAfter) resp.workspace.path else state.preselectedWorkspacePath,
+                            showNewSessionDialog = if (openNewSessionAfter) true else state.showNewSessionDialog
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCreatingFolder = false,
+                            newFolderError = err.message ?: "新建文件夹失败，请重试"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun createSession(
+        workspacePath: String?,
+        model: String?,
+        title: String?,
+        executionPolicy: String = ExecutionPolicies.DEFAULT
+    ) {
+        val creds = credentialsStore.credentials.value ?: return
+        val normalizedPolicy = ExecutionPolicies.normalize(executionPolicy)
         scope.launch {
             _uiState.update {
                 it.copy(
@@ -361,13 +612,14 @@ class ChatViewModel(
                     errorBanner = null
                 )
             }
-            apiClient.createSession(creds.baseUrl, creds.token, workspacePath, model, title)
+            apiClient.createSession(creds.baseUrl, creds.token, workspacePath, model, title, normalizedPolicy)
                 .onSuccess { resp ->
                     val summary = resp.session.toSummary()
                     _uiState.update { state ->
                         state.copy(
                             activeSession = resp.session,
                             selectedModelId = resp.session.model.takeIf { it.isNotBlank() },
+                            selectedExecutionPolicy = ExecutionPolicies.normalize(resp.session.executionPolicy),
                             sessions = listOf(summary) + state.sessions.filterNot { it.id == summary.id },
                             pendingAttachments = emptyList(),
                             isLoading = false,
@@ -393,7 +645,7 @@ class ChatViewModel(
         val readyAttachments = previousPending.mapNotNull { it.uploaded }
         if ((content.isEmpty() && readyAttachments.isEmpty()) ||
             hasUploading ||
-            (!session.readOnly && session.runState == "running") ||
+            (!session.readOnly && (session.runState == "running" || session.runState == "paused")) ||
             currentState.isSending
         ) {
             return
@@ -401,6 +653,7 @@ class ChatViewModel(
 
         val effectiveModel = currentState.selectedModelId?.takeIf { it.isNotBlank() }
             ?: session.model.takeIf { it.isNotBlank() }
+        val effectivePolicy = ExecutionPolicies.normalize(currentState.selectedExecutionPolicy)
 
         if (session.readOnly) {
             scope.launch {
@@ -426,7 +679,8 @@ class ChatViewModel(
                     desktopSessionId = session.id,
                     content = content,
                     model = takeoverModel,
-                    attachments = readyAttachments
+                    attachments = readyAttachments,
+                    executionPolicy = effectivePolicy
                 )
                     .onSuccess { resp ->
                         val baseSession = resp.session
@@ -470,10 +724,17 @@ class ChatViewModel(
                         )
                         val summary = interactiveSession.toSummary()
                         _uiState.update { state ->
+                            val progress = TaskProgressSnapshot(
+                                sessionId = interactiveSession.id,
+                                phase = "starting",
+                                headline = "正在接管任务并启动执行…",
+                                detail = content.take(48)
+                            )
                             state.copy(
                                 activeSession = interactiveSession,
                                 selectedModelId = resolvedModel.takeIf { it.isNotBlank() },
                                 sessions = listOf(summary) + state.sessions.filterNot { it.id == summary.id },
+                                taskProgressBySession = state.taskProgressBySession + (interactiveSession.id to progress),
                                 isSending = false
                             )
                         }
@@ -513,7 +774,8 @@ class ChatViewModel(
                 sessionId = session.id,
                 content = content,
                 model = effectiveModel,
-                attachments = readyAttachments
+                attachments = readyAttachments,
+                executionPolicy = effectivePolicy
             )
                 .onSuccess { resp ->
                     val optimisticUser = ChatMessageDto(
@@ -544,6 +806,12 @@ class ChatViewModel(
                                 messages = appended,
                                 messageCount = appended.size
                             )
+                            val progress = TaskProgressSnapshot(
+                                sessionId = session.id,
+                                phase = "starting",
+                                headline = "已发送指令，等待电脑端响应…",
+                                detail = content.take(48)
+                            )
                             state.copy(
                                 activeSession = updatedActive,
                                 sessions = state.sessions.map {
@@ -555,6 +823,7 @@ class ChatViewModel(
                                         it
                                     }
                                 },
+                                taskProgressBySession = state.taskProgressBySession + (session.id to progress),
                                 isSending = false
                             )
                         } else {
@@ -575,11 +844,41 @@ class ChatViewModel(
         }
     }
 
-    // High-risk 2-step confirmation: Cancel running task
+    // High-risk 2-step confirmation: Cancel running or paused task
     fun requestCancelActiveRun() {
         val active = _uiState.value.activeSession ?: return
-        if (active.runState == "running") {
+        if (active.runState == "running" || active.runState == "paused") {
             _uiState.update { it.copy(pendingCancelSessionId = active.id) }
+        }
+    }
+
+    fun pauseActiveRun() {
+        val creds = credentialsStore.credentials.value ?: return
+        val active = _uiState.value.activeSession ?: return
+        if (active.readOnly || active.runState != "running") return
+        scope.launch {
+            apiClient.pauseSession(creds.baseUrl, creds.token, active.id)
+                .onSuccess { resp ->
+                    updateSessionRunState(active.id, resp.runState)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorBanner = err.message ?: "暂停任务失败") }
+                }
+        }
+    }
+
+    fun resumeActiveRun() {
+        val creds = credentialsStore.credentials.value ?: return
+        val active = _uiState.value.activeSession ?: return
+        if (active.readOnly || active.runState != "paused") return
+        scope.launch {
+            apiClient.resumeSession(creds.baseUrl, creds.token, active.id)
+                .onSuccess { resp ->
+                    updateSessionRunState(active.id, resp.runState)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorBanner = err.message ?: "恢复任务失败") }
+                }
         }
     }
 
@@ -662,6 +961,18 @@ class ChatViewModel(
                     val nextContent = payload.content ?: (msg.content + payload.delta)
                     msg.copy(content = nextContent, status = "streaming")
                 }
+                updateTaskProgress(sessionId) { prev ->
+                    val steps = prev?.completedSteps ?: 0
+                    TaskProgressSnapshot(
+                        sessionId = sessionId,
+                        phase = "responding",
+                        headline = "正在生成回复…",
+                        detail = if (steps > 0) "已完成 $steps 个执行步骤" else "",
+                        completedSteps = steps,
+                        totalSteps = prev?.totalSteps ?: steps,
+                        startedAtMs = prev?.startedAtMs ?: System.currentTimeMillis()
+                    )
+                }
             }
 
             "session.thinking" -> {
@@ -671,6 +982,21 @@ class ChatViewModel(
                 mutateActiveMessage(sessionId, payload.messageId) { msg ->
                     val nextThinking = payload.thinking ?: ((msg.thinking ?: "") + payload.delta)
                     msg.copy(thinking = nextThinking, status = "streaming")
+                }
+                val snippet = (payload.thinking ?: payload.delta)
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                    .takeLast(56)
+                updateTaskProgress(sessionId) { prev ->
+                    TaskProgressSnapshot(
+                        sessionId = sessionId,
+                        phase = "thinking",
+                        headline = "正在深度思考与规划…",
+                        detail = snippet,
+                        completedSteps = prev?.completedSteps ?: 0,
+                        totalSteps = prev?.totalSteps ?: 0,
+                        startedAtMs = prev?.startedAtMs ?: System.currentTimeMillis()
+                    )
                 }
             }
 
@@ -692,6 +1018,21 @@ class ChatViewModel(
                         msg.toolCalls + updatedTool
                     }
                     msg.copy(toolCalls = newTools, status = "streaming")
+                }
+                val toolHeadline = humanizeToolProgressHeadline(payload.name)
+                val toolDetail = extractToolProgressDetail(payload.args)
+                updateTaskProgress(sessionId) { prev ->
+                    val prevCompleted = prev?.completedSteps ?: 0
+                    val nextTotal = maxOf((prev?.totalSteps ?: 0) + 1, prevCompleted + 1)
+                    TaskProgressSnapshot(
+                        sessionId = sessionId,
+                        phase = "tool",
+                        headline = toolHeadline,
+                        detail = toolDetail,
+                        completedSteps = prevCompleted,
+                        totalSteps = nextTotal,
+                        startedAtMs = prev?.startedAtMs ?: System.currentTimeMillis()
+                    )
                 }
             }
 
@@ -724,6 +1065,19 @@ class ChatViewModel(
                     }
                     msg.copy(toolCalls = newTools)
                 }
+                updateTaskProgress(sessionId) { prev ->
+                    val nextCompleted = (prev?.completedSteps ?: 0) + 1
+                    val nextTotal = maxOf(prev?.totalSteps ?: nextCompleted, nextCompleted)
+                    TaskProgressSnapshot(
+                        sessionId = sessionId,
+                        phase = "thinking",
+                        headline = "已完成第 $nextCompleted 步，继续处理…",
+                        detail = humanizeToolProgressHeadline(payload.name),
+                        completedSteps = nextCompleted,
+                        totalSteps = nextTotal,
+                        startedAtMs = prev?.startedAtMs ?: System.currentTimeMillis()
+                    )
+                }
             }
 
             "session.state" -> {
@@ -731,6 +1085,146 @@ class ChatViewModel(
                     ProtocolJson.decodeFromJsonElement<WsSessionStatePayload>(event.payload)
                 }.getOrNull() ?: return
                 updateSessionRunState(sessionId, payload.runState, payload.messageId, payload.error)
+            }
+
+            "session.policy_changed" -> {
+                val payload = runCatching {
+                    ProtocolJson.decodeFromJsonElement<WsPolicyChangedPayload>(event.payload)
+                }.getOrNull() ?: return
+                val nextPolicy = ExecutionPolicies.normalize(payload.executionPolicy)
+                _uiState.update { state ->
+                    val updatedList = state.sessions.map {
+                        if (it.id == sessionId) {
+                            it.copy(
+                                executionPolicy = nextPolicy,
+                                pendingApprovalCount = if (nextPolicy == ExecutionPolicies.TURBO) 0 else it.pendingApprovalCount
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    val active = state.activeSession
+                    val isActive = active != null && active.id == sessionId
+                    val updatedActive = if (isActive) {
+                        active!!.copy(
+                            executionPolicy = nextPolicy,
+                            pendingApprovals = if (nextPolicy == ExecutionPolicies.TURBO) emptyList() else active.pendingApprovals,
+                            pendingApprovalCount = if (nextPolicy == ExecutionPolicies.TURBO) 0 else active.pendingApprovalCount
+                        )
+                    } else {
+                        active
+                    }
+                    state.copy(
+                        sessions = updatedList,
+                        activeSession = updatedActive,
+                        selectedExecutionPolicy = if (isActive) nextPolicy else state.selectedExecutionPolicy
+                    )
+                }
+            }
+
+            "session.approval_required" -> {
+                val payload = runCatching {
+                    ProtocolJson.decodeFromJsonElement<WsApprovalRequiredPayload>(event.payload)
+                }.getOrNull() ?: return
+                val incoming = payload.approval
+                _uiState.update { state ->
+                    val active = state.activeSession
+                    val isActive = active != null && active.id == sessionId
+                    val updatedActive = if (isActive) {
+                        val existing = active!!.pendingApprovals
+                        val merged = if (existing.any { it.id == incoming.id }) {
+                            existing.map { if (it.id == incoming.id) incoming else it }
+                        } else {
+                            existing + incoming
+                        }
+                        active.copy(
+                            pendingApprovals = merged,
+                            pendingApprovalCount = merged.size
+                        )
+                    } else {
+                        active
+                    }
+                    val updatedList = state.sessions.map {
+                        if (it.id == sessionId) {
+                            it.copy(
+                                pendingApprovalCount = updatedActive?.pendingApprovals?.size
+                                    ?: (it.pendingApprovalCount + 1)
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    state.copy(
+                        sessions = updatedList,
+                        activeSession = updatedActive,
+                        taskProgressBySession = state.taskProgressBySession + (
+                            sessionId to TaskProgressSnapshot(
+                                sessionId = sessionId,
+                                phase = "approval",
+                                headline = "等待你审批终端命令",
+                                detail = incoming.command.ifBlank { incoming.toolName },
+                                completedSteps = state.taskProgressBySession[sessionId]?.completedSteps ?: 0,
+                                totalSteps = state.taskProgressBySession[sessionId]?.totalSteps ?: 0,
+                                startedAtMs = state.taskProgressBySession[sessionId]?.startedAtMs ?: System.currentTimeMillis()
+                            )
+                        )
+                    )
+                }
+            }
+
+            "session.approval_resolved" -> {
+                val payload = runCatching {
+                    ProtocolJson.decodeFromJsonElement<WsApprovalResolvedPayload>(event.payload)
+                }.getOrNull() ?: return
+                val nextPolicy = ExecutionPolicies.normalize(payload.executionPolicy)
+                _uiState.update { state ->
+                    val active = state.activeSession
+                    val isActive = active != null && active.id == sessionId
+                    val updatedActive = if (isActive) {
+                        val remaining = active!!.pendingApprovals.filterNot { it.id == payload.approvalId }
+                        active.copy(
+                            executionPolicy = nextPolicy,
+                            pendingApprovals = remaining,
+                            pendingApprovalCount = remaining.size
+                        )
+                    } else {
+                        active
+                    }
+                    val updatedList = state.sessions.map {
+                        if (it.id == sessionId) {
+                            it.copy(
+                                executionPolicy = nextPolicy,
+                                pendingApprovalCount = updatedActive?.pendingApprovals?.size
+                                    ?: (it.pendingApprovalCount - 1).coerceAtLeast(0)
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    val nextProgressMap = if (payload.decision == "cancelled") {
+                        state.taskProgressBySession - sessionId
+                    } else {
+                        val prev = state.taskProgressBySession[sessionId]
+                        state.taskProgressBySession + (
+                            sessionId to TaskProgressSnapshot(
+                                sessionId = sessionId,
+                                phase = "tool",
+                                headline = if (payload.decision == "allow") "已允许执行，继续运行中…" else "已拒绝命令，等待 AI 调整…",
+                                detail = prev?.detail.orEmpty(),
+                                completedSteps = prev?.completedSteps ?: 0,
+                                totalSteps = prev?.totalSteps ?: 0,
+                                startedAtMs = prev?.startedAtMs ?: System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    state.copy(
+                        sessions = updatedList,
+                        activeSession = updatedActive,
+                        selectedExecutionPolicy = if (isActive) nextPolicy else state.selectedExecutionPolicy,
+                        resolvingApprovalIds = state.resolvingApprovalIds - payload.approvalId,
+                        taskProgressBySession = nextProgressMap
+                    )
+                }
             }
         }
     }
@@ -761,6 +1255,16 @@ class ChatViewModel(
         }
     }
 
+    private fun updateTaskProgress(
+        sessionId: String,
+        build: (TaskProgressSnapshot?) -> TaskProgressSnapshot
+    ) {
+        _uiState.update { state ->
+            val next = build(state.taskProgressBySession[sessionId])
+            state.copy(taskProgressBySession = state.taskProgressBySession + (sessionId to next))
+        }
+    }
+
     private fun updateSessionRunState(
         sessionId: String,
         runState: String,
@@ -768,12 +1272,12 @@ class ChatViewModel(
         errorText: String? = null
     ) {
         _uiState.update { state ->
+            val isTerminal = runState != "running" && runState != "paused" && runState != "cancelling"
             val updatedList = state.sessions.map {
                 if (it.id == sessionId) it.copy(runState = runState) else it
             }
             val active = state.activeSession
             val updatedActive = if (active != null && active.id == sessionId) {
-                val isTerminal = runState != "running" && runState != "cancelling"
                 val updatedMessages = if (isTerminal) {
                     active.messages.map { msg ->
                         if (msg.id == messageId || msg.status == "streaming") {
@@ -785,13 +1289,65 @@ class ChatViewModel(
                 } else {
                     active.messages
                 }
-                active.copy(runState = runState, messages = updatedMessages)
+                active.copy(
+                    runState = runState,
+                    messages = updatedMessages,
+                    pendingApprovals = if (isTerminal) emptyList() else active.pendingApprovals,
+                    pendingApprovalCount = if (isTerminal) 0 else active.pendingApprovalCount
+                )
             } else {
                 active
+            }
+            val nextProgressMap = when {
+                isTerminal -> state.taskProgressBySession - sessionId
+                runState == "paused" -> {
+                    val prev = state.taskProgressBySession[sessionId]
+                    state.taskProgressBySession + (
+                        sessionId to TaskProgressSnapshot(
+                            sessionId = sessionId,
+                            phase = "paused",
+                            headline = "任务已暂停",
+                            detail = "点击「继续」后将从当前步骤无缝恢复",
+                            completedSteps = prev?.completedSteps ?: 0,
+                            totalSteps = prev?.totalSteps ?: 0,
+                            startedAtMs = prev?.startedAtMs ?: System.currentTimeMillis()
+                        )
+                    )
+                }
+                runState == "running" && state.taskProgressBySession[sessionId]?.phase == "paused" -> {
+                    val prev = state.taskProgressBySession[sessionId]
+                    state.taskProgressBySession + (
+                        sessionId to TaskProgressSnapshot(
+                            sessionId = sessionId,
+                            phase = "thinking",
+                            headline = "已恢复运行，继续执行中…",
+                            detail = "",
+                            completedSteps = prev?.completedSteps ?: 0,
+                            totalSteps = prev?.totalSteps ?: 0,
+                            startedAtMs = prev?.startedAtMs ?: System.currentTimeMillis()
+                        )
+                    )
+                }
+                runState == "cancelling" -> {
+                    val prev = state.taskProgressBySession[sessionId]
+                    state.taskProgressBySession + (
+                        sessionId to TaskProgressSnapshot(
+                            sessionId = sessionId,
+                            phase = "cancelling",
+                            headline = "正在中止任务…",
+                            detail = prev?.detail.orEmpty(),
+                            completedSteps = prev?.completedSteps ?: 0,
+                            totalSteps = prev?.totalSteps ?: 0,
+                            startedAtMs = prev?.startedAtMs ?: System.currentTimeMillis()
+                        )
+                    )
+                }
+                else -> state.taskProgressBySession
             }
             state.copy(
                 sessions = updatedList,
                 activeSession = updatedActive,
+                taskProgressBySession = nextProgressMap,
                 errorBanner = errorText ?: state.errorBanner
             )
         }
@@ -803,6 +1359,34 @@ class ChatViewModel(
         val models: Result<ModelsResponse>,
         val health: Result<HealthResponse>
     )
+}
+
+internal fun humanizeToolProgressHeadline(toolName: String): String = when (toolName.trim().lowercase()) {
+    "run_command", "execute_command", "bash", "shell" -> "正在执行终端命令"
+    "read_file", "view_file" -> "正在读取文件"
+    "edit_file", "write_file", "replace_file_content", "multi_replace_file_content" -> "正在修改代码文件"
+    "search_web", "web_search" -> "正在搜索网络资料"
+    "grep_search", "find_by_name", "list_dir" -> "正在检索工作区文件"
+    "invoke_subagent", "swarm" -> "正在协同子代理处理"
+    else -> "正在执行：${toolName.ifBlank { "工具" }}"
+}
+
+internal fun extractToolProgressDetail(args: kotlinx.serialization.json.JsonObject?): String {
+    if (args == null || args.isEmpty()) return ""
+    val keys = listOf("CommandLine", "command", "cmd", "Path", "path", "TargetFile", "query", "Role")
+    for (k in keys) {
+        val raw = args[k]?.toString()?.trim()?.trim('"')
+        if (!raw.isNullOrBlank() && raw != "null") {
+            return raw.replace(Regex("""\s+"""), " ").take(64)
+        }
+    }
+    return ""
+}
+
+internal fun parseIsoTimestampMs(iso: String?): Long? {
+    val trimmed = iso?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return runCatching { java.time.Instant.parse(trimmed).toEpochMilli() }.getOrNull()
 }
 
 internal fun mapEngineLabel(engine: EngineInfo): String = when (engine.driver.lowercase()) {

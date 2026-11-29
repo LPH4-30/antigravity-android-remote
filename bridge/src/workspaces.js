@@ -184,21 +184,113 @@ function mapPorcelainStatus(xy) {
   return { status: 'M', staged };
 }
 
+const DISALLOWED_PARENT_SEGMENTS = new Set([
+  'windows',
+  'program files',
+  'program files (x86)',
+  'programdata',
+  'system volume information',
+  '$recycle.bin',
+  'recovery',
+  'system32',
+]);
+
+const INVALID_FOLDER_NAME_RE = /[<>:"/\\|?*\x00-\x1f]/;
+const RESERVED_WIN_NAMES = new Set([
+  'con', 'prn', 'aux', 'nul',
+  'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
+  'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9',
+]);
+
+function isSystemProtectedParent(absDir) {
+  const segments = path.resolve(absDir).split(/[\\/]+/).filter(Boolean);
+  for (const seg of segments) {
+    if (DISALLOWED_PARENT_SEGMENTS.has(seg.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function validateNewFolderName(rawName) {
+  const name = String(rawName ?? '').trim();
+  if (!name) {
+    return { ok: false, message: '请输入文件夹名称' };
+  }
+  if (name.length > 100) {
+    return { ok: false, message: '文件夹名称不能超过 100 个字符' };
+  }
+  if (name === '.' || name === '..' || name.startsWith('.') || name.endsWith('.')) {
+    return { ok: false, message: '文件夹名称不能以点号开头或结尾' };
+  }
+  if (INVALID_FOLDER_NAME_RE.test(name)) {
+    return { ok: false, message: '文件夹名称不能包含路径分隔符或特殊字符' };
+  }
+  if (RESERVED_WIN_NAMES.has(name.toLowerCase())) {
+    return { ok: false, message: '该名称为系统保留名称，请换一个名称' };
+  }
+  return { ok: true, name };
+}
+
 /**
  * Manages registered local workspaces, strict path boundary validation,
  * git status / unified diff inspection, and debounced file change watching.
  */
 export class WorkspaceManager {
-  constructor(workspacePaths = [], { watch = true, onWorkspaceChanged = null } = {}) {
+  constructor(workspacePaths = [], { watch = true, onWorkspaceChanged = null, dataDir = null } = {}) {
     this.roots = [];
     this.projectIds = new Map(); // normalized root -> projectId
     this.watchers = new Map();
     this.pendingChanges = new Map(); // rootPath -> { timer, files: Set }
     this.onWorkspaceChanged = onWorkspaceChanged;
     this.watchEnabled = watch;
+    this.customWorkspacesFile = dataDir ? path.join(dataDir, 'custom-workspaces.json') : null;
+    this.customWorkspaces = [];
 
     for (const p of workspacePaths) {
       this.registerWorkspace(p);
+    }
+    this._loadCustomWorkspaces();
+  }
+
+  _loadCustomWorkspaces() {
+    if (!this.customWorkspacesFile || !fs.existsSync(this.customWorkspacesFile)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.customWorkspacesFile, 'utf8'));
+      const list = Array.isArray(raw?.workspaces) ? raw.workspaces : [];
+      for (const dir of list) {
+        if (typeof dir !== 'string' || !dir.trim()) continue;
+        const registered = this.registerWorkspace(dir);
+        if (registered) {
+          this.customWorkspaces.push(registered);
+        }
+      }
+    } catch {
+      // ignore corrupted custom workspace store
+    }
+  }
+
+  _saveCustomWorkspaces() {
+    if (!this.customWorkspacesFile) return;
+    try {
+      fs.mkdirSync(path.dirname(this.customWorkspacesFile), { recursive: true });
+      const unique = [];
+      const seen = new Set();
+      for (const dir of this.customWorkspaces) {
+        const key = normalizeCompare(dir);
+        if (!seen.has(key)) {
+          seen.add(key);
+          unique.push(dir);
+        }
+      }
+      this.customWorkspaces = unique;
+      fs.writeFileSync(
+        this.customWorkspacesFile,
+        JSON.stringify({ workspaces: unique }, null, 2),
+        'utf8'
+      );
+    } catch {
+      // ignore write failure
     }
   }
 
@@ -228,6 +320,159 @@ export class WorkspaceManager {
 
   getDefaultWorkspace() {
     return this.roots[0] || null;
+  }
+
+  /**
+   * Returns safe existing parent directories derived from registered workspaces
+   * where new project folders may be created from the mobile app.
+   */
+  getAllowedParentRoots() {
+    const candidates = [];
+    const seen = new Set();
+    const pushIfValid = (dirPath) => {
+      if (!dirPath || typeof dirPath !== 'string') return;
+      const abs = path.resolve(dirPath);
+      if (isSystemProtectedParent(abs)) return;
+      try {
+        if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) return;
+      } catch {
+        return;
+      }
+      const key = normalizeCompare(abs);
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push(abs);
+    };
+
+    for (const root of this.roots) {
+      const parent = path.dirname(root);
+      if (parent && parent !== root) {
+        pushIfValid(parent);
+      }
+    }
+    for (const root of this.roots) {
+      pushIfValid(root);
+    }
+    return candidates;
+  }
+
+  /**
+   * Creates (or registers if already existing) a project folder inside an allowed parent directory.
+   */
+  async createWorkspaceFolder({ parentPath = null, name = '' } = {}) {
+    const nameCheck = validateNewFolderName(name);
+    if (!nameCheck.ok) {
+      return { ok: false, status: 400, code: 'INVALID_FOLDER_NAME', message: nameCheck.message };
+    }
+
+    const allowedParents = this.getAllowedParentRoots();
+    if (allowedParents.length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'NO_PARENT_ROOT',
+        message: '电脑端暂无可用的父目录，请先在电脑上配置工作区',
+      };
+    }
+
+    let resolvedParent;
+    if (parentPath && String(parentPath).trim()) {
+      const candidateParent = path.resolve(String(parentPath).trim());
+      const normCandidate = normalizeCompare(candidateParent);
+      const isAllowed = allowedParents.some((p) => {
+        const normP = normalizeCompare(p);
+        return normCandidate === normP;
+      }) || this.resolveAllowedWorkspace(candidateParent) !== null;
+
+      if (!isAllowed || isSystemProtectedParent(candidateParent)) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'FORBIDDEN_PARENT',
+          message: '所选位置不在允许新建文件夹的目录范围内',
+        };
+      }
+      if (!fs.existsSync(candidateParent) || !fs.statSync(candidateParent).isDirectory()) {
+        return {
+          ok: false,
+          status: 404,
+          code: 'PARENT_NOT_FOUND',
+          message: '所选父目录不存在',
+        };
+      }
+      resolvedParent = candidateParent;
+    } else {
+      resolvedParent = allowedParents[0];
+    }
+
+    const targetPath = path.resolve(resolvedParent, nameCheck.name);
+    if (normalizeCompare(path.dirname(targetPath)) !== normalizeCompare(resolvedParent)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_FOLDER_NAME',
+        message: '文件夹名称非法',
+      };
+    }
+
+    let alreadyExisted = false;
+    if (fs.existsSync(targetPath)) {
+      let stat;
+      try {
+        stat = fs.statSync(targetPath);
+      } catch {
+        return { ok: false, status: 500, code: 'FS_ERROR', message: '无法读取目标路径状态' };
+      }
+      if (!stat.isDirectory()) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'NAME_CONFLICT',
+          message: '该目录下已存在同名文件，请换一个名称',
+        };
+      }
+      alreadyExisted = true;
+    } else {
+      try {
+        fs.mkdirSync(targetPath, { recursive: false });
+      } catch (err) {
+        return {
+          ok: false,
+          status: 500,
+          code: 'MKDIR_FAILED',
+          message: `创建文件夹失败：${err?.message || '请检查目录权限'}`,
+        };
+      }
+    }
+
+    const registered = this.registerWorkspace(targetPath);
+    if (!registered) {
+      return { ok: false, status: 500, code: 'REGISTER_FAILED', message: '目录已创建但注册工作区失败' };
+    }
+    this.customWorkspaces.push(registered);
+    this._saveCustomWorkspaces();
+
+    const workspaces = await this.listWorkspaces();
+    const workspace = workspaces.find((w) => normalizeCompare(w.path) === normalizeCompare(registered)) || {
+      id: makeWorkspaceId(registered),
+      name: path.basename(registered) || registered,
+      path: registered,
+      projectId: null,
+      isGitRepo: false,
+      branch: null,
+      dirtyCount: 0,
+      lastModified: new Date().toISOString(),
+    };
+
+    return {
+      ok: true,
+      data: {
+        workspace,
+        alreadyExisted,
+        workspaces,
+        parentRoots: this.getAllowedParentRoots(),
+      },
+    };
   }
 
   /**

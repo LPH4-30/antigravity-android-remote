@@ -6,6 +6,7 @@ import { WorkspaceManager } from './workspaces.js';
 import { DesktopMonitor } from './desktopMonitor.js';
 import { UploadManager } from './uploadManager.js';
 import { MetricsMonitor } from './metricsMonitor.js';
+import { QuotaProvider } from './quotaProvider.js';
 import { SwarmMonitor } from './swarmMonitor.js';
 import { TunnelManager } from './tunnelManager.js';
 import { RelayClient } from './relayClient.js';
@@ -33,6 +34,7 @@ export function createBridgeServer(options = {}) {
     options.driverInstance || createDriver(config.driver, { brainDir: config.brainDir });
   const workspaceManager = new WorkspaceManager(config.workspaces, {
     watch: config.watchWorkspaces,
+    dataDir: config.dataDir,
     onWorkspaceChanged: (payload) => {
       wsHub.broadcast('workspace.changed', null, payload);
     },
@@ -54,6 +56,15 @@ export function createBridgeServer(options = {}) {
     brainDir: config.brainDir,
     dataDir: config.dataDir,
   });
+  const quotaProvider =
+    options.quotaProvider ||
+    new QuotaProvider({
+      quotaFile: config.quotaFile,
+      quotaUrl: config.quotaUrl,
+      quotaCommand: config.quotaCommand,
+      enableAgyCli: options.enableAgyCli ?? config.driver !== 'mock',
+      fetchImpl: options.quotaFetchImpl,
+    });
   const swarmMonitor = new SwarmMonitor(config.brainDir);
   const tunnelManager =
     options.tunnelManager ||
@@ -122,6 +133,7 @@ export function createBridgeServer(options = {}) {
     uploadManager,
     sessionManager,
     metricsMonitor,
+    quotaProvider,
     swarmMonitor,
     tunnelManager,
     relayClient,

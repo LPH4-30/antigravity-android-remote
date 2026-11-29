@@ -32,8 +32,20 @@ data class ApiErrorBody(
 data class EngineInfo(
     val driver: String = "unknown",
     val ready: Boolean = false,
+    val supportsExecutionPolicy: Boolean = false,
     val message: String? = null
 )
+
+object ExecutionPolicies {
+    const val REQUEST_REVIEW = "request_review"
+    const val TURBO = "turbo"
+    const val DEFAULT = REQUEST_REVIEW
+
+    fun normalize(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "turbo", "always_proceed", "always-proceed", "auto" -> TURBO
+        else -> REQUEST_REVIEW
+    }
+}
 
 @Serializable
 data class HealthResponse(
@@ -131,7 +143,22 @@ data class WorkspaceInfo(
 
 @Serializable
 data class WorkspacesResponse(
-    val workspaces: List<WorkspaceInfo> = emptyList()
+    val workspaces: List<WorkspaceInfo> = emptyList(),
+    val parentRoots: List<String> = emptyList()
+)
+
+@Serializable
+data class CreateWorkspaceRequest(
+    val parentPath: String? = null,
+    val name: String
+)
+
+@Serializable
+data class CreateWorkspaceResponse(
+    val workspace: WorkspaceInfo,
+    val alreadyExisted: Boolean = false,
+    val workspaces: List<WorkspaceInfo> = emptyList(),
+    val parentRoots: List<String> = emptyList()
 )
 
 @Serializable
@@ -224,6 +251,18 @@ data class SessionUsageDto(
 )
 
 @Serializable
+data class PendingApprovalDto(
+    val id: String,
+    val sessionId: String = "",
+    val toolCallId: String = "",
+    val toolName: String = "run_command",
+    val command: String = "",
+    val cwd: String = "",
+    val args: JsonObject? = null,
+    val createdAt: String? = null
+)
+
+@Serializable
 data class SessionSummaryDto(
     val id: String,
     val title: String = "未命名对话",
@@ -233,6 +272,8 @@ data class SessionSummaryDto(
     val projectId: String? = null,
     val projectName: String? = null,
     val model: String = "",
+    val executionPolicy: String = ExecutionPolicies.DEFAULT,
+    val pendingApprovalCount: Int = 0,
     val runState: String = "idle", // "idle" | "running" | "cancelling" | "completed" | "error"
     val createdAt: String? = null,
     val updatedAt: String? = null,
@@ -251,12 +292,15 @@ data class SessionDetailDto(
     val projectId: String? = null,
     val projectName: String? = null,
     val model: String = "",
+    val executionPolicy: String = ExecutionPolicies.DEFAULT,
+    val pendingApprovalCount: Int = 0,
     val runState: String = "idle",
     val createdAt: String? = null,
     val updatedAt: String? = null,
     val messageCount: Int = 0,
     val lastMessagePreview: String = "",
     val messages: List<ChatMessageDto> = emptyList(),
+    val pendingApprovals: List<PendingApprovalDto> = emptyList(),
     val usage: SessionUsageDto? = null
 ) {
     fun toSummary(): SessionSummaryDto = SessionSummaryDto(
@@ -268,6 +312,8 @@ data class SessionDetailDto(
         projectId = projectId,
         projectName = projectName,
         model = model,
+        executionPolicy = executionPolicy,
+        pendingApprovalCount = pendingApprovals.size.coerceAtLeast(pendingApprovalCount),
         runState = runState,
         createdAt = createdAt,
         updatedAt = updatedAt,
@@ -291,14 +337,45 @@ data class SessionDetailResponse(
 data class CreateSessionRequest(
     val workspacePath: String? = null,
     val model: String? = null,
-    val title: String? = null
+    val title: String? = null,
+    val executionPolicy: String? = null
 )
 
 @Serializable
 data class SendMessageRequest(
     val content: String,
     val model: String? = null,
+    val executionPolicy: String? = null,
     val attachments: List<MessageAttachmentDto>? = null
+)
+
+@Serializable
+data class UpdateExecutionPolicyRequest(
+    val executionPolicy: String
+)
+
+@Serializable
+data class UpdateExecutionPolicyResponse(
+    val ok: Boolean = true,
+    val sessionId: String = "",
+    val executionPolicy: String = ExecutionPolicies.DEFAULT,
+    val session: SessionSummaryDto? = null
+)
+
+@Serializable
+data class ResolveApprovalRequest(
+    val decision: String, // "allow" | "deny"
+    val switchToTurbo: Boolean = false,
+    val reason: String? = null
+)
+
+@Serializable
+data class ResolveApprovalResponse(
+    val ok: Boolean = true,
+    val sessionId: String = "",
+    val approvalId: String = "",
+    val decision: String = "allow",
+    val executionPolicy: String = ExecutionPolicies.DEFAULT
 )
 
 @Serializable
@@ -327,6 +404,14 @@ data class CancelSessionResponse(
     val sessionId: String = "",
     val runState: String = "idle",
     val cancelled: Boolean = false
+)
+
+@Serializable
+data class PauseResumeSessionResponse(
+    val ok: Boolean = true,
+    val sessionId: String = "",
+    val runState: String = "paused",
+    val paused: Boolean = false
 )
 
 @Serializable
@@ -484,6 +569,33 @@ data class ModelGroupUsageDto(
 )
 
 @Serializable
+data class ExternalQuotaWindowDto(
+    val remainingPercent: Double? = null,
+    val resetAt: String? = null
+)
+
+@Serializable
+data class ExternalQuotaGroupDto(
+    val id: String = "",
+    val label: String = "",
+    val weekly: ExternalQuotaWindowDto? = null,
+    val window5h: ExternalQuotaWindowDto? = null
+)
+
+@Serializable
+data class ExternalQuotaDto(
+    val configured: Boolean = false,
+    val available: Boolean = false,
+    val mode: String = "none",
+    val sourceLabel: String? = null,
+    val updatedAt: String? = null,
+    val stale: Boolean = false,
+    val error: String? = null,
+    val aiCredits: Double? = null,
+    val groups: List<ExternalQuotaGroupDto> = emptyList()
+)
+
+@Serializable
 data class UsageMetricsResponseDto(
     val generatedAt: String = "",
     val today: UsageWindowDto = UsageWindowDto(),
@@ -491,7 +603,8 @@ data class UsageMetricsResponseDto(
     val dailyTrend: List<DailyUsageDto> = emptyList(),
     val models: List<ModelUsageDto> = emptyList(),
     val groups: List<ModelGroupUsageDto> = emptyList(),
-    val sessions: UsageSessionsOverviewDto = UsageSessionsOverviewDto()
+    val sessions: UsageSessionsOverviewDto = UsageSessionsOverviewDto(),
+    val externalQuota: ExternalQuotaDto? = null
 )
 
 @Serializable
@@ -647,6 +760,23 @@ data class WsSessionStatePayload(
     val messageId: String? = null,
     val summary: String? = null,
     val error: String? = null
+)
+
+@Serializable
+data class WsPolicyChangedPayload(
+    val executionPolicy: String = ExecutionPolicies.DEFAULT
+)
+
+@Serializable
+data class WsApprovalRequiredPayload(
+    val approval: PendingApprovalDto
+)
+
+@Serializable
+data class WsApprovalResolvedPayload(
+    val approvalId: String,
+    val decision: String = "allow",
+    val executionPolicy: String = ExecutionPolicies.DEFAULT
 )
 
 @Serializable

@@ -110,6 +110,19 @@ export function loadConfig(overrides = {}) {
         ? true
         : !(overrides.workspaces && overrides.driver === 'mock');
 
+  const quotaFile =
+    overrides.quotaFile !== undefined
+      ? String(overrides.quotaFile || '').trim()
+      : String(process.env.BRIDGE_QUOTA_FILE || '').trim();
+  const quotaUrl =
+    overrides.quotaUrl !== undefined
+      ? String(overrides.quotaUrl || '').trim()
+      : String(process.env.BRIDGE_QUOTA_URL || '').trim();
+  const quotaCommand =
+    overrides.quotaCommand !== undefined
+      ? String(overrides.quotaCommand || '').trim()
+      : String(process.env.BRIDGE_QUOTA_COMMAND || '').trim();
+
   return {
     port,
     host,
@@ -123,6 +136,9 @@ export function loadConfig(overrides = {}) {
     workspaces: resolvedWorkspaces,
     driver,
     watchWorkspaces,
+    quotaFile,
+    quotaUrl,
+    quotaCommand,
     tunnelEnabled: Boolean(tunnelEnabled),
     tunnelToken: String(tunnelToken).trim(),
     remotePublicUrl: String(remotePublicUrl).trim(),

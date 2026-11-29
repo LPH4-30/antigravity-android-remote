@@ -128,8 +128,14 @@ class MonitorViewModelTest {
         override suspend fun listModels(baseUrl: String, token: String) = Result.success(ModelsResponse())
         override suspend fun listSessions(baseUrl: String, token: String, source: String) =
             Result.success(SessionsListResponse())
-        override suspend fun createSession(baseUrl: String, token: String, workspacePath: String?, model: String?, title: String?) =
-            Result.success(SessionDetailResponse(SessionDetailDto("s1")))
+        override suspend fun createSession(
+            baseUrl: String,
+            token: String,
+            workspacePath: String?,
+            model: String?,
+            title: String?,
+            executionPolicy: String?
+        ) = Result.success(SessionDetailResponse(SessionDetailDto("s1")))
         override suspend fun getSession(baseUrl: String, token: String, sessionId: String) =
             Result.success(SessionDetailResponse(SessionDetailDto(sessionId)))
         override suspend fun sendMessage(
@@ -138,7 +144,8 @@ class MonitorViewModelTest {
             sessionId: String,
             content: String,
             model: String?,
-            attachments: List<MessageAttachmentDto>
+            attachments: List<MessageAttachmentDto>,
+            executionPolicy: String?
         ) = Result.success(SendMessageResponse())
         override suspend fun cancelSession(baseUrl: String, token: String, sessionId: String, confirmed: Boolean) =
             Result.success(CancelSessionResponse())

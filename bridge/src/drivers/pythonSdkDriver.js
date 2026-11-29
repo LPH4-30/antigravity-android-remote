@@ -1,5 +1,13 @@
 import { spawn, execFileSync } from 'node:child_process';
-import { DEFAULT_MODEL_ID, DEFAULT_MODELS, formatUserFacingError } from './base.js';
+import {
+  DEFAULT_EXECUTION_POLICY,
+  DEFAULT_MODEL_ID,
+  DEFAULT_MODELS,
+  EXECUTION_POLICY_TURBO,
+  formatUserFacingError,
+  normalizeExecutionPolicy,
+} from './base.js';
+import { buildPromptWithAttachments } from './desktopApiDriver.js';
 
 const GEMINI_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
 
@@ -97,7 +105,22 @@ import asyncio
 import json
 import os
 import sys
+import uuid
 from google.antigravity import Agent, LocalAgentConfig, CapabilitiesConfig
+
+try:
+    from google.antigravity import BuiltinTools
+    from google.antigravity.types import SessionContinuationMode
+    from google.antigravity.hooks import policy as agy_policy
+    from google.antigravity.hooks.hooks import HookResult, pre_tool_call_decide
+    HAS_APPROVAL_HOOKS = True
+except ImportError:
+    HAS_APPROVAL_HOOKS = False
+    BuiltinTools = None
+    SessionContinuationMode = None
+    agy_policy = None
+    HookResult = None
+    pre_tool_call_decide = None
 
 try:
     from google.antigravity import (
@@ -113,6 +136,12 @@ except ImportError:
     HAS_MODEL_TARGET_API = False
 
 GEMINI_THINKING_LEVELS = {"minimal", "low", "medium", "high", "xhigh"}
+
+def normalize_policy(raw):
+    val = str(raw or "").strip().lower()
+    if val in ("turbo", "always_proceed", "always-proceed", "auto"):
+        return "turbo"
+    return "request_review"
 
 def build_model_arg(model_id, base_model=None, thinking_level=None):
     raw = (model_id or "").strip()
@@ -151,13 +180,56 @@ def emit(obj):
     sys.stdout.flush()
 
 async def main():
-    req = json.loads(sys.stdin.read())
+    first_line = await asyncio.to_thread(sys.stdin.readline)
+    if not first_line:
+        return
+    req = json.loads(first_line)
     prompt = req["prompt"]
     model = req.get("model") or None
     base_model = req.get("baseModel") or None
     thinking_level = req.get("thinkingLevel") or None
     workspace = req.get("workspacePath") or None
     conv_id = req.get("conversationId") or None
+
+    policy_state = {"mode": normalize_policy(req.get("executionPolicy"))}
+    pending_approvals = {}
+    resume_event = asyncio.Event()
+    resume_event.set()
+    stop_reader = asyncio.Event()
+
+    async def read_control_commands():
+        while not stop_reader.is_set():
+            line = await asyncio.to_thread(sys.stdin.readline)
+            if not line:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                cmd = json.loads(line)
+            except Exception:
+                continue
+            cmd_type = cmd.get("type")
+            if cmd_type == "pause":
+                resume_event.clear()
+            elif cmd_type == "resume":
+                resume_event.set()
+            elif cmd_type == "set_policy":
+                new_mode = normalize_policy(cmd.get("policy"))
+                policy_state["mode"] = new_mode
+                if new_mode == "turbo":
+                    for apr_id, fut in list(pending_approvals.items()):
+                        if not fut.done():
+                            fut.set_result({"allow": True, "reason": "Switched to Turbo mode"})
+                        pending_approvals.pop(apr_id, None)
+            elif cmd_type == "approval_response":
+                apr_id = str(cmd.get("approvalId") or "")
+                fut = pending_approvals.pop(apr_id, None)
+                if fut is not None and not fut.done():
+                    fut.set_result({
+                        "allow": bool(cmd.get("allow")),
+                        "reason": str(cmd.get("reason") or ""),
+                    })
 
     kwargs = {
         "capabilities": CapabilitiesConfig(),
@@ -169,47 +241,113 @@ async def main():
         kwargs["workspaces"] = [workspace]
     if conv_id:
         kwargs["conversation_id"] = conv_id
+        if SessionContinuationMode is not None:
+            kwargs["session_continuation_mode"] = SessionContinuationMode.CREATE_OR_RESUME
 
-    config = LocalAgentConfig(**kwargs)
-    async with Agent(config) as agent:
-        if getattr(agent, "conversation_id", None):
-            emit({"type": "session_id", "session_id": str(agent.conversation_id)})
+    if HAS_APPROVAL_HOOKS and agy_policy is not None and pre_tool_call_decide is not None:
+        run_cmd_name = (
+            BuiltinTools.RUN_COMMAND.value
+            if BuiltinTools is not None and hasattr(BuiltinTools, "RUN_COMMAND")
+            else "run_command"
+        )
 
-        response = await agent.chat(prompt)
+        @pre_tool_call_decide
+        async def approve_run_command(tool_call):
+            if not resume_event.is_set():
+                await resume_event.wait()
+            tool_name = str(getattr(tool_call, "name", "") or "")
+            if tool_name != run_cmd_name:
+                return HookResult(allow=True)
+            if policy_state["mode"] == "turbo":
+                return HookResult(allow=True)
 
-        async def pump_tokens():
-            async for token in response:
-                if token:
-                    emit({"type": "delta", "delta": str(token)})
+            raw_args = getattr(tool_call, "args", None) or {}
+            args_dict = raw_args if isinstance(raw_args, dict) else {}
+            command_str = str(
+                args_dict.get("CommandLine")
+                or args_dict.get("command")
+                or args_dict.get("cmd")
+                or ""
+            )
+            cwd_str = str(args_dict.get("Cwd") or args_dict.get("cwd") or workspace or "")
+            tool_call_id = str(getattr(tool_call, "id", None) or f"tc_{uuid.uuid4().hex[:8]}")
+            approval_id = f"apr_{uuid.uuid4().hex[:12]}"
 
-        async def pump_thoughts():
-            thoughts = getattr(response, "thoughts", None)
-            if thoughts is None:
-                return
-            async for thought in thoughts:
-                if thought:
-                    emit({"type": "thinking", "delta": str(thought)})
+            loop = asyncio.get_running_loop()
+            fut = loop.create_future()
+            pending_approvals[approval_id] = fut
 
-        async def pump_tools():
-            tool_calls = getattr(response, "tool_calls", None)
-            if tool_calls is None:
-                return
-            idx = 0
-            async for call in tool_calls:
-                idx += 1
-                tc_id = str(getattr(call, "id", None) or f"pytc_{idx}")
-                name = str(getattr(call, "name", "tool"))
-                args = getattr(call, "args", {}) or {}
-                emit({"type": "tool_call", "tool_call_id": tc_id, "name": name, "args": args})
+            emit({
+                "type": "approval_required",
+                "approval": {
+                    "id": approval_id,
+                    "toolCallId": tool_call_id,
+                    "toolName": tool_name,
+                    "command": command_str,
+                    "cwd": cwd_str,
+                    "args": args_dict,
+                },
+            })
 
-        await asyncio.gather(pump_tokens(), pump_thoughts(), pump_tools())
+            decision = await fut
+            if decision.get("allow"):
+                return HookResult(allow=True)
+            deny_reason = decision.get("reason") or "User rejected this command on mobile."
+            return HookResult(allow=False, message=deny_reason)
+
+        kwargs["policies"] = [agy_policy.allow_all()]
+        kwargs["hooks"] = [approve_run_command]
+
+    reader_task = asyncio.create_task(read_control_commands())
+    try:
+        config = LocalAgentConfig(**kwargs)
+        async with Agent(config) as agent:
+            if getattr(agent, "conversation_id", None):
+                emit({"type": "session_id", "session_id": str(agent.conversation_id)})
+
+            response = await agent.chat(prompt)
+
+            async def pump_tokens():
+                async for token in response:
+                    if token:
+                        emit({"type": "delta", "delta": str(token)})
+
+            async def pump_thoughts():
+                thoughts = getattr(response, "thoughts", None)
+                if thoughts is None:
+                    return
+                async for thought in thoughts:
+                    if thought:
+                        emit({"type": "thinking", "delta": str(thought)})
+
+            async def pump_tools():
+                tool_calls = getattr(response, "tool_calls", None)
+                if tool_calls is None:
+                    return
+                idx = 0
+                async for call in tool_calls:
+                    idx += 1
+                    tc_id = str(getattr(call, "id", None) or f"pytc_{idx}")
+                    name = str(getattr(call, "name", "tool"))
+                    args = getattr(call, "args", {}) or {}
+                    emit({"type": "tool_call", "tool_call_id": tc_id, "name": name, "args": args})
+
+            await asyncio.gather(pump_tokens(), pump_thoughts(), pump_tools())
+    finally:
+        stop_reader.set()
+        resume_event.set()
+        for apr_id, fut in list(pending_approvals.items()):
+            if not fut.done():
+                fut.set_result({"allow": False, "reason": "Session ended"})
+            pending_approvals.pop(apr_id, None)
+        reader_task.cancel()
 
 if __name__ == "__main__":
     asyncio.run(main())
 `;
 
 /**
- * Wraps the `google-antigravity` Python SDK (`Agent`, `LocalAgentConfig`) via a child process.
+ * Wraps the \`google-antigravity\` Python SDK (\`Agent\`, \`LocalAgentConfig\`) via a child process.
  */
 export class PythonSdkDriver {
   constructor(pythonBin = 'python') {
@@ -221,6 +359,7 @@ export class PythonSdkDriver {
     return {
       driver: this.id,
       ready: true,
+      supportsExecutionPolicy: true,
       message: `google-antigravity Python SDK detected (${this.pythonBin})`,
     };
   }
@@ -233,7 +372,7 @@ export class PythonSdkDriver {
     };
   }
 
-  runTurn({ session, prompt, model, callbacks, signal }) {
+  runTurn({ session, prompt, model, executionPolicy, attachments = [], callbacks, signal }) {
     return new Promise((resolve, reject) => {
       const child = spawn(this.pythonBin, ['-u', '-c', PY_RUNNER_SCRIPT], {
         cwd: session.workspacePath || process.cwd(),
@@ -241,7 +380,28 @@ export class PythonSdkDriver {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
 
+      const writeControlLine = (obj) => {
+        try {
+          if (!child.killed && child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+            child.stdin.write(`${JSON.stringify(obj)}\n`);
+          }
+        } catch {
+          // ignore broken pipe on exit
+        }
+      };
+
+      const closeStdin = () => {
+        try {
+          if (child.stdin && !child.stdin.destroyed) {
+            child.stdin.end();
+          }
+        } catch {
+          // ignore
+        }
+      };
+
       const killChild = () => {
+        closeStdin();
         try {
           if (process.platform === 'win32' && child.pid) {
             spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true });
@@ -262,18 +422,42 @@ export class PythonSdkDriver {
         signal.addEventListener('abort', killChild, { once: true });
       }
 
+      callbacks.onControlReady?.({
+        setPaused: (paused) => {
+          writeControlLine({ type: paused ? 'pause' : 'resume' });
+        },
+        setPolicy: (nextPolicy) => {
+          writeControlLine({
+            type: 'set_policy',
+            policy: normalizeExecutionPolicy(nextPolicy, DEFAULT_EXECUTION_POLICY),
+          });
+        },
+        resolveApproval: ({ approvalId, allow, reason }) => {
+          writeControlLine({
+            type: 'approval_response',
+            approvalId: String(approvalId || ''),
+            allow: Boolean(allow),
+            reason: String(reason || ''),
+          });
+        },
+      });
+
+      const promptWithAttachments = buildPromptWithAttachments(prompt, attachments);
       const modelSpec = parseSdkModelSpec(model || DEFAULT_MODEL_ID);
-      child.stdin.write(
-        JSON.stringify({
-          prompt,
-          model: modelSpec.rawModel,
-          baseModel: modelSpec.baseModel,
-          thinkingLevel: modelSpec.thinkingLevel,
-          workspacePath: session.workspacePath || null,
-          conversationId: session.externalSessionId || null,
-        })
+      const effectivePolicy = normalizeExecutionPolicy(
+        executionPolicy || session?.executionPolicy,
+        DEFAULT_EXECUTION_POLICY
       );
-      child.stdin.end();
+
+      writeControlLine({
+        prompt: promptWithAttachments,
+        model: modelSpec.rawModel,
+        baseModel: modelSpec.baseModel,
+        thinkingLevel: modelSpec.thinkingLevel,
+        workspacePath: session.workspacePath || null,
+        conversationId: session.externalSessionId || null,
+        executionPolicy: effectivePolicy,
+      });
 
       let buf = '';
       let stderrText = '';
@@ -298,8 +482,12 @@ export class PythonSdkDriver {
         });
       });
 
-      child.on('error', reject);
+      child.on('error', (err) => {
+        closeStdin();
+        reject(err);
+      });
       child.on('close', (code) => {
+        closeStdin();
         if (buf.trim()) {
           this._handleLine(buf.trim(), session, callbacks);
         }
@@ -330,6 +518,8 @@ export class PythonSdkDriver {
 
     if (evt.type === 'session_id' && evt.session_id) {
       session.externalSessionId = evt.session_id;
+    } else if (evt.type === 'approval_required' && evt.approval) {
+      callbacks.onApprovalRequired?.(evt.approval);
     } else if (evt.type === 'thinking') {
       callbacks.onThinking(evt.delta || '');
     } else if (evt.type === 'tool_call') {

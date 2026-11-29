@@ -41,11 +41,14 @@ data class RelayAccount(
 interface CredentialsStore {
     val credentials: StateFlow<StoredCredentials?>
     val themePreference: StateFlow<ThemePreference>
+    val quotaNotificationEnabled: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
     val relayAccount: StateFlow<RelayAccount?>
         get() = MutableStateFlow(null)
     fun save(credentials: StoredCredentials)
     fun clear()
     fun setThemePreference(preference: ThemePreference)
+    fun setQuotaNotificationEnabled(enabled: Boolean) {}
     fun saveRelayAccount(account: RelayAccount) {}
     fun clearRelayAccount() {}
 
@@ -83,10 +86,12 @@ class EncryptedCredentialsStore(context: Context) : CredentialsStore {
     private val prefs: SharedPreferences = createSecurePrefs(context)
     private val _credentials = MutableStateFlow(readCredentials())
     private val _themePreference = MutableStateFlow(readTheme())
+    private val _quotaNotificationEnabled = MutableStateFlow(prefs.getBoolean(KEY_QUOTA_NOTIFICATION, false))
     private val _relayAccount = MutableStateFlow(readRelayAccount())
 
     override val credentials: StateFlow<StoredCredentials?> = _credentials.asStateFlow()
     override val themePreference: StateFlow<ThemePreference> = _themePreference.asStateFlow()
+    override val quotaNotificationEnabled: StateFlow<Boolean> = _quotaNotificationEnabled.asStateFlow()
     override val relayAccount: StateFlow<RelayAccount?> = _relayAccount.asStateFlow()
 
     override fun save(credentials: StoredCredentials) {
@@ -118,6 +123,11 @@ class EncryptedCredentialsStore(context: Context) : CredentialsStore {
     override fun setThemePreference(preference: ThemePreference) {
         prefs.edit().putString(KEY_THEME, preference.name).apply()
         _themePreference.value = preference
+    }
+
+    override fun setQuotaNotificationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUOTA_NOTIFICATION, enabled).apply()
+        _quotaNotificationEnabled.value = enabled
     }
 
     override fun saveRelayAccount(account: RelayAccount) {
@@ -200,6 +210,7 @@ class EncryptedCredentialsStore(context: Context) : CredentialsStore {
         private const val KEY_REMOTE_BASE_URL = "remote_base_url"
         private const val KEY_ROUTE_MODE = "route_mode"
         private const val KEY_THEME = "theme_pref_v2"
+        private const val KEY_QUOTA_NOTIFICATION = "quota_notification_enabled"
         private const val KEY_RELAY_URL = "relay_url"
         private const val KEY_RELAY_TOKEN = "relay_token"
         private const val KEY_RELAY_EMAIL = "relay_email"

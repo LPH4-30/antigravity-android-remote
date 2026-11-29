@@ -140,6 +140,11 @@ fun AntigravityRoot(
                             currentTab = MainTab.CHAT
                             container.chatViewModel.openNewSessionDialog(null)
                         },
+                        onCreateNewFolder = {
+                            scope.launch { drawerState.close() }
+                            currentTab = MainTab.CHAT
+                            container.chatViewModel.setNewFolderDialogVisible(true)
+                        },
                         onCreateNewSessionInWorkspace = { workspacePath ->
                             scope.launch { drawerState.close() }
                             currentTab = MainTab.CHAT
@@ -193,6 +198,10 @@ fun AntigravityRoot(
                                     onOpenSwarmUi = { swarmId ->
                                         container.monitorViewModel.openSwarmBoard(swarmId)
                                     },
+                                    onOpenQuotaOverview = {
+                                        monitorSelectedTab = 0
+                                        currentTab = MainTab.MONITOR
+                                    },
                                     onReconnect = {
                                         container.resolveAndConnect(reason = "chat_banner_retry", forceReconnect = true)
                                     }
@@ -215,12 +224,21 @@ fun AntigravityRoot(
                                     }
                                 )
 
-                                MainTab.SETTINGS -> SettingsScreen(
-                                    credentials = credentials,
-                                    connectionState = connectionState,
-                                    activeRoute = activeRoute,
-                                    themePreference = themePref,
-                                    onThemeChange = container.credentialsStore::setThemePreference,
+                                MainTab.SETTINGS -> {
+                                    val quotaNotifEnabled by container.credentialsStore.quotaNotificationEnabled.collectAsState()
+                                    SettingsScreen(
+                                        credentials = credentials,
+                                        connectionState = connectionState,
+                                        activeRoute = activeRoute,
+                                        themePreference = themePref,
+                                        quotaNotificationEnabled = quotaNotifEnabled,
+                                        onQuotaNotificationToggle = { enabled ->
+                                            container.credentialsStore.setQuotaNotificationEnabled(enabled)
+                                            if (enabled) {
+                                                container.monitorViewModel.refreshQuota()
+                                            }
+                                        },
+                                        onThemeChange = container.credentialsStore::setThemePreference,
                                     onRouteModeChange = container::setRouteMode,
                                     onUpdateRemoteUrl = container::updateRemoteBaseUrl,
                                     onReconnect = {
@@ -236,7 +254,8 @@ fun AntigravityRoot(
                                             container.credentialsStore.clear()
                                         }
                                     }
-                                )
+                                    )
+                                }
                             }
                         }
                     }

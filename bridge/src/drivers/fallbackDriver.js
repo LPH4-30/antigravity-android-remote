@@ -1,6 +1,12 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { DEFAULT_MODEL_ID, DEFAULT_MODELS } from './base.js';
+import {
+  DEFAULT_EXECUTION_POLICY,
+  DEFAULT_MODEL_ID,
+  DEFAULT_MODELS,
+  EXECUTION_POLICY_TURBO,
+  normalizeExecutionPolicy,
+} from './base.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -39,12 +45,14 @@ export class FallbackDriver {
       return {
         driver: 'mock',
         ready: true,
+        supportsExecutionPolicy: true,
         message: 'Mock streaming driver active (test mode)',
       };
     }
     return {
       driver: 'local-fallback',
       ready: true,
+      supportsExecutionPolicy: false,
       message: '未检测到反重力桌面端连接或 Gemini API 密钥，请在桌面端启动桥接服务或配置密钥',
     };
   }
@@ -57,16 +65,57 @@ export class FallbackDriver {
     };
   }
 
-  async runTurn({ session, prompt, model, attachments = [], callbacks, signal }) {
+  async runTurn({ session, prompt, model, executionPolicy, attachments = [], callbacks, signal }) {
     const isSlow = /__slow__/i.test(prompt);
+    const requiresMockApproval = this.mode === 'mock' && /__approval__/i.test(prompt);
     const delay = isSlow ? 120 : this.stepDelayMs;
     const attachmentSummary =
       Array.isArray(attachments) && attachments.length > 0
         ? ` [attachments: ${attachments.map((a) => `${a.name} (${a.kind})`).join(', ')}]`
         : '';
 
+    let livePolicy = normalizeExecutionPolicy(executionPolicy || session?.executionPolicy, DEFAULT_EXECUTION_POLICY);
+    let isPaused = false;
+    let resumeResolvers = [];
+    const waitIfPaused = () => {
+      if (!isPaused || signal?.aborted) return Promise.resolve();
+      return new Promise((resolve) => {
+        resumeResolvers.push(resolve);
+        signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+    };
+    let pendingResolver = null;
+    const resolvePending = (decision) => {
+      if (pendingResolver) {
+        const fn = pendingResolver;
+        pendingResolver = null;
+        fn(decision);
+      }
+    };
+
+    callbacks.onControlReady?.({
+      setPaused: (paused) => {
+        isPaused = Boolean(paused);
+        if (!isPaused) {
+          const list = resumeResolvers;
+          resumeResolvers = [];
+          for (const fn of list) fn();
+        }
+      },
+      setPolicy: (nextPolicy) => {
+        livePolicy = normalizeExecutionPolicy(nextPolicy, livePolicy);
+        if (livePolicy === EXECUTION_POLICY_TURBO) {
+          resolvePending({ allow: true, reason: 'Switched to Turbo mode' });
+        }
+      },
+      resolveApproval: ({ allow, reason }) => {
+        resolvePending({ allow: Boolean(allow), reason: reason || '' });
+      },
+    });
+
     callbacks.onThinking(`Analyzing request for workspace ${session.workspacePath || 'default'} using ${model || DEFAULT_MODEL_ID}...`);
     await sleep(delay, signal);
+    await waitIfPaused();
     if (signal?.aborted) return { cancelled: true };
 
     const toolCallId = `tc_${Date.now().toString(36)}`;
@@ -76,6 +125,39 @@ export class FallbackDriver {
       name: 'run_command',
       args: { command, cwd: session.workspacePath || process.cwd() },
     });
+
+    if (requiresMockApproval && livePolicy !== EXECUTION_POLICY_TURBO) {
+      const approvalId = `apr_mock_${Date.now().toString(36)}`;
+      const decision = await new Promise((resolve) => {
+        pendingResolver = resolve;
+        const onAbort = () => resolvePending({ allow: false, cancelled: true });
+        signal?.addEventListener('abort', onAbort, { once: true });
+        callbacks.onApprovalRequired?.({
+          id: approvalId,
+          toolCallId,
+          toolName: 'run_command',
+          command,
+          cwd: session.workspacePath || process.cwd(),
+          args: { command, cwd: session.workspacePath || process.cwd() },
+        });
+      });
+
+      if (signal?.aborted || decision?.cancelled) {
+        return { cancelled: true };
+      }
+
+      if (!decision?.allow) {
+        callbacks.onToolResult({
+          toolCallId,
+          name: 'run_command',
+          status: 'error',
+          output: '',
+          error: decision?.reason || '用户在手机端拒绝执行该命令',
+        });
+        callbacks.onDelta(`[mock:${model || DEFAULT_MODEL_ID}] Command rejected by user.`);
+        return { cancelled: false };
+      }
+    }
 
     const termEntryId = callbacks.onTerminalStart({
       command,
@@ -146,6 +228,7 @@ export class FallbackDriver {
     const totalSteps = isSlow ? 10 : chunks.length;
     for (let i = 0; i < totalSteps; i++) {
       await sleep(delay, signal);
+      await waitIfPaused();
       if (signal?.aborted) return { cancelled: true };
       const chunk = chunks[i] ?? `step ${i + 1}... `;
       callbacks.onDelta(chunk);

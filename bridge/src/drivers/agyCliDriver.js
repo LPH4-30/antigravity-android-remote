@@ -25,6 +25,7 @@ export class AgyCliDriver {
     return {
       driver: this.id,
       ready: true,
+      supportsExecutionPolicy: false,
       message: `Antigravity CLI detected at ${this.binaryPath}`,
     };
   }

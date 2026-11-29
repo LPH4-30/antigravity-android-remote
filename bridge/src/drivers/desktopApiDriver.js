@@ -153,6 +153,7 @@ export class DesktopApiDriver {
     return {
       driver: this.id,
       ready,
+      supportsExecutionPolicy: false,
       message: ready
         ? '已直连本机 Antigravity 桌面端账号'
         : '未检测到本机 Antigravity 桌面端连接信息',

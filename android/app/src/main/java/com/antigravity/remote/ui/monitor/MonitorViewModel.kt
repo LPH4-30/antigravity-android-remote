@@ -100,7 +100,7 @@ class MonitorViewModel(
                 )
             }
             val (usageRes, tasksRes, workspacesRes, swarmsRes) = coroutineScope {
-                val u = async { apiClient.getUsageMetrics(creds.baseUrl, creds.token) }
+                val u = async { apiClient.getUsageMetrics(creds.baseUrl, creds.token, forceRefresh = true) }
                 val t = async { apiClient.getTasks(creds.baseUrl, creds.token) }
                 val w = async { apiClient.listWorkspaces(creds.baseUrl, creds.token) }
                 val s = async { apiClient.listSwarms(creds.baseUrl, creds.token) }
@@ -143,6 +143,20 @@ class MonitorViewModel(
             if (_uiState.value.showSwarmSheet && !openSwarmId.isNullOrBlank()) {
                 loadSwarmDetail(creds.baseUrl, creds.token, openSwarmId)
             }
+        }
+    }
+
+    fun refreshQuota() {
+        val creds = credentialsStore.credentials.value ?: return
+        scope.launch {
+            _uiState.update { it.copy(isLoadingUsage = true) }
+            apiClient.getUsageMetrics(creds.baseUrl, creds.token, forceRefresh = true)
+                .onSuccess { usage ->
+                    _uiState.update { it.copy(usageMetrics = usage, isLoadingUsage = false) }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isLoadingUsage = false) }
+                }
         }
     }
 

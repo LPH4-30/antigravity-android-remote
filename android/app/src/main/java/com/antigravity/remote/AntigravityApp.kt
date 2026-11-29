@@ -9,6 +9,7 @@ import com.antigravity.remote.data.network.LanHostPolicy
 import com.antigravity.remote.data.network.NetworkMonitor
 import com.antigravity.remote.data.network.OkHttpBridgeApiClient
 import com.antigravity.remote.data.network.OkHttpBridgeWebSocketClient
+import com.antigravity.remote.data.notifications.TaskProgressNotifier
 import com.antigravity.remote.data.storage.ActiveRoute
 import com.antigravity.remote.data.storage.CredentialsStore
 import com.antigravity.remote.data.storage.EncryptedCredentialsStore
@@ -24,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class AppContainer(context: Context) {
@@ -39,11 +41,36 @@ class AppContainer(context: Context) {
     val pairingViewModel: PairingViewModel = PairingViewModel(apiClient, credentialsStore)
     val chatViewModel: ChatViewModel = ChatViewModel(apiClient, wsClient, credentialsStore)
     val monitorViewModel: MonitorViewModel = MonitorViewModel(apiClient, wsClient, credentialsStore)
+    val taskProgressNotifier: TaskProgressNotifier = TaskProgressNotifier(context) { sessionId ->
+        val state = chatViewModel.uiState.value
+        val matched = state.activeSession?.takeIf { it.id == sessionId }?.title
+            ?: state.sessions.firstOrNull { it.id == sessionId }?.title
+        matched?.takeIf { it.isNotBlank() } ?: "Antigravity 任务"
+    }
 
     private val _activeRoute = MutableStateFlow(inferInitialActiveRoute())
     val activeRoute: StateFlow<ActiveRoute> = _activeRoute.asStateFlow()
 
     init {
+        // Mirror live WebSocket task progress & approval events to Android system notifications
+        appScope.launch {
+            wsClient.events.collect { event ->
+                taskProgressNotifier.handleEvent(event)
+            }
+        }
+
+        // Keep optional persistent quota summary notification synchronized with latest usage metrics
+        appScope.launch {
+            combine(
+                monitorViewModel.uiState,
+                credentialsStore.quotaNotificationEnabled
+            ) { monitorState, enabled ->
+                monitorState.usageMetrics to enabled
+            }.collect { (metrics, enabled) ->
+                taskProgressNotifier.updateQuotaSummaryNotification(metrics, enabled)
+            }
+        }
+
         // React to Android Wi-Fi <-> 5G / AP changes and auto-switch + reconnect cleanly
         appScope.launch {
             networkMonitor.networkChanges.collect {

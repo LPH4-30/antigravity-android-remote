@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +69,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.remote.data.model.DailyUsageDto
+import com.antigravity.remote.data.model.ExternalQuotaDto
+import com.antigravity.remote.data.model.ExternalQuotaGroupDto
+import com.antigravity.remote.data.model.ExternalQuotaWindowDto
 import com.antigravity.remote.data.model.GroupQuotaWindowDto
 import com.antigravity.remote.data.model.ModelGroupUsageDto
 import com.antigravity.remote.data.model.ModelUsageDto
@@ -92,6 +96,7 @@ fun UsageDashboardSection(
     onUpdateGroupBudgets: (Long, Long, Long, Long, () -> Unit) -> Unit,
     onClearBudgetError: () -> Unit,
     onOpenSwarm: (String?) -> Unit = {},
+    onRefreshQuota: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val metrics = state.usageMetrics
@@ -170,11 +175,24 @@ fun UsageDashboardSection(
             )
         }
 
+        // 2.5 Pluggable External Real-Time Quota Card (when configured on Bridge)
+        val extQuota = metrics.externalQuota
+        if (extQuota != null && extQuota.configured) {
+            item(key = "external_live_quota") {
+                ExternalQuotaLiveCard(
+                    quota = extQuota,
+                    isRefreshing = state.isLoadingUsage,
+                    onRefresh = onRefreshQuota
+                )
+            }
+        }
+
         // 3. 2-Group x 2-Window Model Quota Card (mirrors Desktop View Usage)
         item(key = "model_groups_quota") {
             ModelGroupsQuotaCard(
                 groups = resolvedGroups,
                 weekResetAt = metrics.week.weekResetAt,
+                externalQuotaConfigured = extQuota?.configured == true,
                 onOpenAdjust = {
                     onClearBudgetError()
                     showBudgetDialog = true
@@ -765,9 +783,257 @@ private fun KpiTileCard(
 }
 
 @Composable
+private fun ExternalQuotaLiveCard(
+    quota: ExternalQuotaDto,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit
+) {
+    val palette = LocalPlayfulPalette.current
+
+    EditorialCard(
+        cornerRadius = 22.dp,
+        shadowOffset = 3.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "实时剩余额度",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                    val tagText = when {
+                        !quota.available -> "暂不可用"
+                        quota.stale -> "数据较旧"
+                        !quota.sourceLabel.isNullOrBlank() -> quota.sourceLabel
+                        else -> "外部源"
+                    }
+                    val tagBg = if (quota.available && !quota.stale) palette.mintTint else palette.butterTint
+                    Text(
+                        text = tagText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(tagBg)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .border(1.2.dp, palette.inkBorder, CircleShape)
+                        .clickable(enabled = !isRefreshing, onClick = onRefresh)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "刷新额度",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (isRefreshing) "刷新中" else "刷新",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (!quota.available) {
+                Surface(
+                    color = palette.butterTint.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, palette.inkBorder.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "${quota.error ?: "外部额度数据源暂不可用"}，下方已自动回退为本机估算。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            } else {
+                quota.groups.forEach { group ->
+                    val isClaudeGpt = group.id == "claude_gpt"
+                    val accentColor = if (isClaudeGpt) palette.lavender else palette.sky
+                    ExternalQuotaGroupBlock(group = group, accentColor = accentColor)
+                }
+
+                if (quota.aiCredits != null || !quota.updatedAt.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        if (quota.aiCredits != null) {
+                            val formattedCredits = if (quota.aiCredits % 1.0 == 0.0) {
+                                quota.aiCredits.toInt().toString()
+                            } else {
+                                String.format("%.2f", quota.aiCredits)
+                            }
+                            Text(
+                                text = "AI 积分：$formattedCredits",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
+                        }
+                        if (!quota.updatedAt.isNullOrBlank()) {
+                            Text(
+                                text = "更新：${formatQuotaTimestampShort(quota.updatedAt)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExternalQuotaGroupBlock(
+    group: ExternalQuotaGroupDto,
+    accentColor: Color
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = group.label.ifBlank { group.id },
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            group.weekly?.let { win ->
+                ExternalQuotaWindowRow(
+                    label = "周限额剩余",
+                    window = win,
+                    accentColor = accentColor
+                )
+            }
+            group.window5h?.let { win ->
+                ExternalQuotaWindowRow(
+                    label = "5 小时限额剩余",
+                    window = win,
+                    accentColor = accentColor
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExternalQuotaWindowRow(
+    label: String,
+    window: ExternalQuotaWindowDto,
+    accentColor: Color
+) {
+    val palette = LocalPlayfulPalette.current
+    val pct = window.remainingPercent?.coerceIn(0.0, 100.0)
+    val barFraction by animateFloatAsState(
+        targetValue = ((pct ?: 0.0) / 100.0).toFloat(),
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "extQuotaBar"
+    )
+    val barColor = when {
+        pct == null -> accentColor
+        pct <= 15.0 -> palette.rose
+        pct <= 35.0 -> palette.butter
+        else -> accentColor
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val pctText = pct?.let {
+                if (it % 1.0 == 0.0) "${it.toInt()}%" else String.format("%.1f%%", it)
+            } ?: "--"
+            val resetText = window.resetAt?.takeIf { it.isNotBlank() }?.let {
+                " · 刷新 ${formatQuotaTimestampShort(it)}"
+            }.orEmpty()
+            Text(
+                text = pctText + resetText,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = if (pct != null && pct <= 15.0) palette.rose else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(barFraction.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(barColor)
+            )
+        }
+    }
+}
+
+private fun formatQuotaTimestampShort(isoOrText: String): String {
+    val trimmed = isoOrText.trim()
+    if (trimmed.length >= 16 && trimmed[4] == '-' && trimmed[7] == '-') {
+        val md = trimmed.substring(5, 10)
+        val hm = trimmed.substring(11, 16)
+        return "$md $hm"
+    }
+    return trimmed
+}
+
+@Composable
 private fun ModelGroupsQuotaCard(
     groups: List<ModelGroupUsageDto>,
     weekResetAt: String,
+    externalQuotaConfigured: Boolean = false,
     onOpenAdjust: () -> Unit
 ) {
     val palette = LocalPlayfulPalette.current
@@ -845,6 +1111,14 @@ private fun ModelGroupsQuotaCard(
                     group = group,
                     accentColor = accentColor,
                     resetCountdown = shortCountdown
+                )
+            }
+
+            if (!externalQuotaConfigured) {
+                Text(
+                    text = "当前为本机对话记录估算；如需查看真实剩余百分比与刷新时间，可在电脑端桥接服务配置外部实时额度源。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

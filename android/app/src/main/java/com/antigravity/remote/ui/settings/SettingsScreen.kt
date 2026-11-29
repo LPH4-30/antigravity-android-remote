@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Wifi
@@ -35,6 +36,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -72,6 +75,8 @@ fun SettingsScreen(
     connectionState: WsConnectionState,
     activeRoute: ActiveRoute,
     themePreference: ThemePreference,
+    quotaNotificationEnabled: Boolean = false,
+    onQuotaNotificationToggle: (Boolean) -> Unit = {},
     onThemeChange: (ThemePreference) -> Unit,
     onRouteModeChange: (RouteMode) -> Unit,
     onUpdateRemoteUrl: (String?) -> Result<String?>,
@@ -429,6 +434,56 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // Persistent quota summary notification toggle card
+            EditorialCard(
+                cornerRadius = 22.dp,
+                shadowOffset = 3.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(palette.mintTint)
+                            .border(1.2.dp, palette.inkBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = palette.coral,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text("通知栏常驻剩余额度", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "在通知栏静默显示各模型分组剩余额度，无需打开应用也能一眼查看",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = quotaNotificationEnabled,
+                        onCheckedChange = onQuotaNotificationToggle,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = palette.coral
+                        )
+                    )
                 }
             }
 

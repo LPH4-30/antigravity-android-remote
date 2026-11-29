@@ -45,6 +45,25 @@ export const DEFAULT_MODELS = [
 
 export const DEFAULT_MODEL_ID = 'gemini-4-neon-medium';
 
+export const EXECUTION_POLICY_REQUEST_REVIEW = 'request_review';
+export const EXECUTION_POLICY_TURBO = 'turbo';
+export const DEFAULT_EXECUTION_POLICY = EXECUTION_POLICY_REQUEST_REVIEW;
+
+/**
+ * Normalizes per-conversation command execution policy to a supported value.
+ * Defaults to `request_review` (every command requires approval).
+ */
+export function normalizeExecutionPolicy(value, fallback = DEFAULT_EXECUTION_POLICY) {
+  const raw = String(value || '').trim().toLowerCase();
+  if (raw === 'turbo' || raw === 'always_proceed' || raw === 'always-proceed' || raw === 'auto') {
+    return EXECUTION_POLICY_TURBO;
+  }
+  if (raw === 'request_review' || raw === 'request-review' || raw === 'review' || raw === 'ask') {
+    return EXECUTION_POLICY_REQUEST_REVIEW;
+  }
+  return fallback;
+}
+
 /**
  * Formats driver/runtime errors into a concise, single-line Chinese message
  * safe for user-facing banners and chat bubbles (never leaks multi-line

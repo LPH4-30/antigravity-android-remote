@@ -171,6 +171,7 @@ test('DesktopApiDriver streams CreateConversation + GetConversation polling + in
   assert.deepEqual(driver.getStatus(), {
     driver: 'desktop-api',
     ready: true,
+    supportsExecutionPolicy: false,
     message: '已直连本机 Antigravity 桌面端账号',
   });
 
@@ -336,6 +337,7 @@ test('createDriver("auto") follows exact priority: GEMINI_API_KEY+python-sdk -> 
   assert.deepEqual(d2.getStatus(), {
     driver: 'desktop-api',
     ready: true,
+    supportsExecutionPolicy: false,
     message: '已直连本机 Antigravity 桌面端账号',
   });
 

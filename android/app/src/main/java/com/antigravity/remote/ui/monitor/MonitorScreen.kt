@@ -204,7 +204,8 @@ fun MonitorScreen(
                         onUpdateGroupBudgets = { gWeek, g5h, cWeek, c5h, onSuccess ->
                             viewModel.updateGroupBudgets(gWeek, g5h, cWeek, c5h, onSuccess)
                         },
-                        onClearBudgetError = viewModel::clearBudgetError
+                        onClearBudgetError = viewModel::clearBudgetError,
+                        onRefreshQuota = viewModel::refreshQuota
                     )
 
                     1 -> TasksTab(

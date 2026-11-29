@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -84,6 +85,7 @@ fun SessionNavigationDrawerContent(
     onDeleteSession: (SessionSummaryDto) -> Unit,
     onOpenMonitor: () -> Unit,
     onOpenSwarmBoard: () -> Unit,
+    onCreateNewFolder: () -> Unit = {},
     onCreateNewSessionInWorkspace: (String?) -> Unit = { onCreateNewSession() },
     usageMetrics: UsageMetricsResponseDto? = null,
     onOpenQuotaOverview: () -> Unit = onOpenMonitor,
@@ -248,6 +250,12 @@ fun SessionNavigationDrawerContent(
                         label = "发起新对话",
                         tint = palette.coral,
                         onClick = onCreateNewSession
+                    )
+                    DrawerFooterShortcut(
+                        icon = Icons.Rounded.CreateNewFolder,
+                        label = "新建项目文件夹",
+                        tint = palette.sky,
+                        onClick = onCreateNewFolder
                     )
                     // Live Running Tasks Indicator Row
                     Row(

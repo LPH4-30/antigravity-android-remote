@@ -4,12 +4,15 @@ import com.antigravity.remote.data.model.CancelSessionResponse
 import com.antigravity.remote.data.model.ChatMessageDto
 import com.antigravity.remote.data.model.DeleteSessionResponse
 import com.antigravity.remote.data.model.EngineInfo
+import com.antigravity.remote.data.model.ExecutionPolicies
 import com.antigravity.remote.data.model.FileDiffResponse
 import com.antigravity.remote.data.model.HealthResponse
 import com.antigravity.remote.data.model.MessageAttachmentDto
 import com.antigravity.remote.data.model.ModelInfo
 import com.antigravity.remote.data.model.ModelsResponse
 import com.antigravity.remote.data.model.PairResponse
+import com.antigravity.remote.data.model.PauseResumeSessionResponse
+import com.antigravity.remote.data.model.ResolveApprovalResponse
 import com.antigravity.remote.data.model.RevokeResponse
 import com.antigravity.remote.data.model.SendMessageResponse
 import com.antigravity.remote.data.model.SessionDetailDto
@@ -23,6 +26,7 @@ import com.antigravity.remote.data.model.TakeoverSessionResponse
 import com.antigravity.remote.data.model.TasksResponse
 import com.antigravity.remote.data.model.TerminalLogsResponse
 import com.antigravity.remote.data.model.UpdateBudgetResponseDto
+import com.antigravity.remote.data.model.UpdateExecutionPolicyResponse
 import com.antigravity.remote.data.model.UploadAttachmentResponse
 import com.antigravity.remote.data.model.UsageMetricsResponseDto
 import com.antigravity.remote.data.model.WorkspaceChangesResponse
@@ -94,6 +98,14 @@ class ChatViewModelTest {
         var lastTakeoverModel: String? = null
         var lastTakeoverAttachments: List<MessageAttachmentDto> = emptyList()
         var lastSendModel: String? = null
+        var lastSendExecutionPolicy: String? = null
+        var lastCreateExecutionPolicy: String? = null
+        var lastUpdatedPolicy: String? = null
+        var lastResolvedApprovalId: String? = null
+        var lastResolvedDecision: String? = null
+        var lastResolvedSwitchToTurbo: Boolean = false
+        var pauseCalls = 0
+        var resumeCalls = 0
         var lastSendAttachments: List<MessageAttachmentDto> = emptyList()
         var uploadCallCount = 0
         var takeoverResult: Result<TakeoverSessionResponse>? = null
@@ -158,8 +170,23 @@ class ChatViewModelTest {
             }
             return Result.success(SessionsListResponse(list))
         }
-        override suspend fun createSession(baseUrl: String, token: String, workspacePath: String?, model: String?, title: String?) =
-            Result.success(SessionDetailResponse(sessionDetail))
+        override suspend fun createSession(
+            baseUrl: String,
+            token: String,
+            workspacePath: String?,
+            model: String?,
+            title: String?,
+            executionPolicy: String?
+        ): Result<SessionDetailResponse> {
+            lastCreateExecutionPolicy = executionPolicy
+            return Result.success(
+                SessionDetailResponse(
+                    sessionDetail.copy(
+                        executionPolicy = ExecutionPolicies.normalize(executionPolicy)
+                    )
+                )
+            )
+        }
         override suspend fun getSession(baseUrl: String, token: String, sessionId: String): Result<SessionDetailResponse> {
             sessionDetailGate?.await()
             val detail = customSessionDetails[sessionId] ?: sessionDetail
@@ -197,9 +224,11 @@ class ChatViewModelTest {
             sessionId: String,
             content: String,
             model: String?,
-            attachments: List<MessageAttachmentDto>
+            attachments: List<MessageAttachmentDto>,
+            executionPolicy: String?
         ): Result<SendMessageResponse> {
             lastSendModel = model
+            lastSendExecutionPolicy = executionPolicy
             lastSendAttachments = attachments
             return Result.success(SendMessageResponse("run_1", "msg_u2", "msg_a2"))
         }
@@ -209,17 +238,64 @@ class ChatViewModelTest {
             desktopSessionId: String,
             content: String,
             model: String?,
-            attachments: List<MessageAttachmentDto>
+            attachments: List<MessageAttachmentDto>,
+            executionPolicy: String?
         ): Result<TakeoverSessionResponse> {
             lastTakeoverDesktopId = desktopSessionId
             lastTakeoverContent = content
             lastTakeoverModel = model
+            lastSendExecutionPolicy = executionPolicy
             lastTakeoverAttachments = attachments
             return takeoverResult ?: Result.failure(RuntimeException("takeover not configured"))
+        }
+        override suspend fun updateExecutionPolicy(
+            baseUrl: String,
+            token: String,
+            sessionId: String,
+            executionPolicy: String
+        ): Result<UpdateExecutionPolicyResponse> {
+            lastUpdatedPolicy = executionPolicy
+            return Result.success(
+                UpdateExecutionPolicyResponse(
+                    ok = true,
+                    sessionId = sessionId,
+                    executionPolicy = executionPolicy
+                )
+            )
+        }
+        override suspend fun resolveApproval(
+            baseUrl: String,
+            token: String,
+            sessionId: String,
+            approvalId: String,
+            decision: String,
+            switchToTurbo: Boolean,
+            reason: String?
+        ): Result<ResolveApprovalResponse> {
+            lastResolvedApprovalId = approvalId
+            lastResolvedDecision = decision
+            lastResolvedSwitchToTurbo = switchToTurbo
+            return Result.success(
+                ResolveApprovalResponse(
+                    ok = true,
+                    sessionId = sessionId,
+                    approvalId = approvalId,
+                    decision = decision,
+                    executionPolicy = if (switchToTurbo) ExecutionPolicies.TURBO else ExecutionPolicies.REQUEST_REVIEW
+                )
+            )
         }
         override suspend fun cancelSession(baseUrl: String, token: String, sessionId: String, confirmed: Boolean): Result<CancelSessionResponse> {
             cancelledConfirmed = confirmed
             return Result.success(CancelSessionResponse(ok = true, sessionId = sessionId, runState = "cancelling", cancelled = true))
+        }
+        override suspend fun pauseSession(baseUrl: String, token: String, sessionId: String): Result<PauseResumeSessionResponse> {
+            pauseCalls++
+            return Result.success(PauseResumeSessionResponse(ok = true, sessionId = sessionId, runState = "paused", paused = true))
+        }
+        override suspend fun resumeSession(baseUrl: String, token: String, sessionId: String): Result<PauseResumeSessionResponse> {
+            resumeCalls++
+            return Result.success(PauseResumeSessionResponse(ok = true, sessionId = sessionId, runState = "running", paused = false))
         }
         override suspend fun deleteSession(baseUrl: String, token: String, sessionId: String, confirmed: Boolean): Result<DeleteSessionResponse> {
             deletedConfirmed = confirmed
@@ -738,5 +814,181 @@ class ChatViewModelTest {
         assertEquals("claude-opus-4-6", api.lastTakeoverModel)
         assertEquals("claude-opus-4-6", vm.uiState.value.activeSession?.model)
         assertEquals("claude-opus-4-6", vm.uiState.value.selectedModelId)
+    }
+
+    @Test
+    fun defaultsExecutionPolicyToRequestReviewAndHandlesLiveSwitchingAndApprovals() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val api = FakeApiClient()
+        api.healthResult = Result.success(
+            HealthResponse(
+                ok = true,
+                engine = EngineInfo(
+                    driver = "python-sdk",
+                    ready = true,
+                    supportsExecutionPolicy = true,
+                    message = "ok"
+                )
+            )
+        )
+        val ws = FakeWsClient()
+        val vm = ChatViewModel(api, ws, FakeCredentialsStore(), scope)
+
+        vm.refreshAll()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.engineSupportsExecutionPolicy)
+        assertEquals(ExecutionPolicies.REQUEST_REVIEW, vm.uiState.value.selectedExecutionPolicy)
+
+        // Incoming command approval event populates pendingApprovals on active session
+        ws.eventFlow.tryEmit(
+            WsEventEnvelope(
+                eventId = 20,
+                type = "session.approval_required",
+                sessionId = "sess_1",
+                payload = buildJsonObject {
+                    put(
+                        "approval",
+                        buildJsonObject {
+                            put("id", "apr_1")
+                            put("sessionId", "sess_1")
+                            put("toolCallId", "tc_9")
+                            put("toolName", "run_command")
+                            put("command", "npm test")
+                            put("cwd", "d:\\反重力手机端\\bridge")
+                        }
+                    )
+                }
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.activeSession?.pendingApprovals?.size)
+        assertEquals("npm test", vm.uiState.value.activeSession?.pendingApprovals?.first()?.command)
+
+        // Resolve approval with allow -> clears pendingApprovals
+        vm.resolvePendingApproval("apr_1", allow = true)
+        advanceUntilIdle()
+        assertEquals("apr_1", api.lastResolvedApprovalId)
+        assertEquals("allow", api.lastResolvedDecision)
+        assertEquals(0, vm.uiState.value.activeSession?.pendingApprovals?.size)
+
+        // Switch policy mid-conversation to Turbo -> updates state and calls API
+        vm.selectExecutionPolicy(ExecutionPolicies.TURBO)
+        advanceUntilIdle()
+        assertEquals(ExecutionPolicies.TURBO, vm.uiState.value.selectedExecutionPolicy)
+        assertEquals(ExecutionPolicies.TURBO, vm.uiState.value.activeSession?.executionPolicy)
+        assertEquals(ExecutionPolicies.TURBO, api.lastUpdatedPolicy)
+    }
+
+    @Test
+    fun tracksLiveTaskProgressAcrossThinkingToolApprovalAndClearsOnCompletion() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val api = FakeApiClient()
+        val ws = FakeWsClient()
+        val vm = ChatViewModel(api, ws, FakeCredentialsStore(), scope)
+
+        vm.refreshAll()
+        advanceUntilIdle()
+
+        ws.eventFlow.tryEmit(
+            WsEventEnvelope(
+                eventId = 31,
+                type = "session.thinking",
+                sessionId = "sess_1",
+                payload = buildJsonObject {
+                    put("messageId", "msg_p1")
+                    put("delta", "Checking repository layout")
+                }
+            )
+        )
+        advanceUntilIdle()
+        assertEquals("thinking", vm.uiState.value.taskProgressBySession["sess_1"]?.phase)
+
+        ws.eventFlow.tryEmit(
+            WsEventEnvelope(
+                eventId = 32,
+                type = "session.tool_call",
+                sessionId = "sess_1",
+                payload = buildJsonObject {
+                    put("messageId", "msg_p1")
+                    put("toolCallId", "tc_p1")
+                    put("name", "run_command")
+                    put("args", buildJsonObject { put("command", "npm test") })
+                    put("status", "running")
+                }
+            )
+        )
+        advanceUntilIdle()
+        val toolProgress = vm.uiState.value.taskProgressBySession["sess_1"]
+        assertEquals("tool", toolProgress?.phase)
+        assertEquals("正在执行终端命令", toolProgress?.headline)
+        assertEquals("npm test", toolProgress?.detail)
+
+        ws.eventFlow.tryEmit(
+            WsEventEnvelope(
+                eventId = 33,
+                type = "session.tool_result",
+                sessionId = "sess_1",
+                payload = buildJsonObject {
+                    put("messageId", "msg_p1")
+                    put("toolCallId", "tc_p1")
+                    put("name", "run_command")
+                    put("status", "completed")
+                }
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.taskProgressBySession["sess_1"]?.completedSteps)
+
+        ws.eventFlow.tryEmit(
+            WsEventEnvelope(
+                eventId = 34,
+                type = "session.state",
+                sessionId = "sess_1",
+                payload = buildJsonObject {
+                    put("runState", "completed")
+                    put("messageId", "msg_p1")
+                }
+            )
+        )
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.taskProgressBySession["sess_1"])
+    }
+
+    @Test
+    fun pausesAndResumesActiveRunUpdatingRunStateAndProgressPhase() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val api = FakeApiClient()
+        val ws = FakeWsClient()
+        val vm = ChatViewModel(api, ws, FakeCredentialsStore(), scope)
+
+        vm.refreshAll()
+        advanceUntilIdle()
+
+        // Mark session running
+        ws.eventFlow.tryEmit(
+            WsEventEnvelope(
+                eventId = 41,
+                type = "session.state",
+                sessionId = "sess_1",
+                payload = buildJsonObject { put("runState", "running") }
+            )
+        )
+        advanceUntilIdle()
+
+        vm.pauseActiveRun()
+        advanceUntilIdle()
+        assertEquals(1, api.pauseCalls)
+        assertEquals("paused", vm.uiState.value.activeSession?.runState)
+        assertEquals("paused", vm.uiState.value.taskProgressBySession["sess_1"]?.phase)
+
+        vm.resumeActiveRun()
+        advanceUntilIdle()
+        assertEquals(1, api.resumeCalls)
+        assertEquals("running", vm.uiState.value.activeSession?.runState)
+        assertEquals("thinking", vm.uiState.value.taskProgressBySession["sess_1"]?.phase)
     }
 }
