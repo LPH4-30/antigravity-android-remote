@@ -340,6 +340,9 @@ class PairingViewModel(
             return
         }
         val deviceName = current.deviceName.trim().ifBlank { "Android 手机" }
+        val fallbackRemoteUrl = current.parsedRemoteUrl
+            ?.let { LanHostPolicy.validateRemoteHttpsUrl(it).getOrNull() }
+            ?.takeIf { !it.equals(baseUrl, ignoreCase = true) }
 
         scope.launch {
             _uiState.update {
@@ -351,20 +354,48 @@ class PairingViewModel(
                     statusMessage = "正在检测电脑端服务..."
                 )
             }
-            val healthResult = apiClient.health(baseUrl)
-            if (healthResult.isFailure) {
-                _uiState.update {
-                    it.copy(
-                        isPairing = false,
-                        statusMessage = null,
-                        errorMessage = "无法连接到电脑端服务：${healthResult.exceptionOrNull()?.message ?: "请检查地址与网络"}"
-                    )
+
+            var effectiveBaseUrl = baseUrl
+            val primaryHealth = if (fallbackRemoteUrl != null && LanHostPolicy.isLanUrl(baseUrl)) {
+                apiClient.healthWithTimeout(baseUrl, 2_500L)
+            } else {
+                apiClient.health(baseUrl)
+            }
+
+            if (primaryHealth.isFailure) {
+                if (fallbackRemoteUrl != null) {
+                    _uiState.update { it.copy(statusMessage = "局域网不可达，正在切换远程加密通道...") }
+                    val remoteHealth = apiClient.health(fallbackRemoteUrl)
+                    if (remoteHealth.isFailure) {
+                        _uiState.update {
+                            it.copy(
+                                isPairing = false,
+                                statusMessage = null,
+                                errorMessage = "无法连接电脑端（局域网与远程通道均不可达）：${remoteHealth.exceptionOrNull()?.message ?: "请确认电脑端桥接服务正在运行"}"
+                            )
+                        }
+                        return@launch
+                    }
+                    effectiveBaseUrl = fallbackRemoteUrl
+                } else {
+                    val hint = if (LanHostPolicy.isLanUrl(baseUrl)) {
+                        "请确认手机与电脑在同一 Wi-Fi，且电脑已放行 38472 端口（可运行 bridge\\allow-firewall.ps1）"
+                    } else {
+                        "请检查远程地址与网络状态"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isPairing = false,
+                            statusMessage = null,
+                            errorMessage = "无法连接到电脑端服务：${primaryHealth.exceptionOrNull()?.message ?: hint}"
+                        )
+                    }
+                    return@launch
                 }
-                return@launch
             }
 
             _uiState.update { it.copy(statusMessage = "正在校验配对码...") }
-            val pairResult = apiClient.pair(baseUrl, cleanedCode, deviceName)
+            val pairResult = apiClient.pair(effectiveBaseUrl, cleanedCode, deviceName)
             pairResult.onSuccess { response ->
                 val serverInfo = response.serverInfo
                 val serverLan = serverInfo?.lanUrl
@@ -372,16 +403,16 @@ class PairingViewModel(
                     ?.takeIf { LanHostPolicy.isLanUrl(it) }
                 val serverRemote = serverInfo?.resolvedRemoteUrl
                     ?.let { LanHostPolicy.validateRemoteHttpsUrl(it).getOrNull() }
-                val uriRemote = current.parsedRemoteUrl
+                val uriRemote = fallbackRemoteUrl ?: current.parsedRemoteUrl
                     ?.let { LanHostPolicy.validateRemoteHttpsUrl(it).getOrNull() }
 
-                val isLan = LanHostPolicy.isLanUrl(baseUrl)
-                val lanBaseUrl = if (isLan) baseUrl else serverLan
-                val remoteBaseUrl = if (!isLan) baseUrl else (serverRemote ?: uriRemote)
+                val isLan = LanHostPolicy.isLanUrl(effectiveBaseUrl)
+                val lanBaseUrl = if (isLan) effectiveBaseUrl else (serverLan ?: baseUrl.takeIf { LanHostPolicy.isLanUrl(it) })
+                val remoteBaseUrl = if (!isLan) effectiveBaseUrl else (serverRemote ?: uriRemote)
 
                 credentialsStore.save(
                     StoredCredentials(
-                        baseUrl = baseUrl,
+                        baseUrl = effectiveBaseUrl,
                         token = response.token,
                         deviceName = deviceName,
                         lanBaseUrl = lanBaseUrl,

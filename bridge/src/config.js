@@ -12,8 +12,18 @@ export const PROTOCOL_VERSION = '1.0';
 export const DEFAULT_PORT = 38472;
 export const DEFAULT_HOST = '0.0.0.0';
 
+const VIRTUAL_IFACE_RE = /(flclash|clash|mihomo|sing-?box|vethernet|wsl|hyper-v|vmware|virtualbox|vbox|docker|tailscale|zerotier|wireguard|tun\d*|tap\d*|utun|loopback|npcap)/i;
+
+function isVirtualOrProxyAddress(iface, addr) {
+  if (VIRTUAL_IFACE_RE.test(String(iface || ''))) return true;
+  if (/^198\.1[89]\./.test(addr)) return true; // RFC 2544 / proxy TUN fake-ip range
+  if (/^169\.254\./.test(addr)) return true; // link-local
+  return false;
+}
+
 /**
- * Returns non-loopback IPv4 addresses sorted with private LAN ranges first.
+ * Returns non-loopback IPv4 addresses sorted with real physical private LAN
+ * interfaces first and virtual/proxy/VPN adapters deprioritized.
  */
 export function getLanAddresses() {
   const nets = os.networkInterfaces();
@@ -26,13 +36,16 @@ export function getLanAddresses() {
       }
     }
   }
-  const score = (addr) => {
-    if (addr.startsWith('192.168.')) return 0;
-    if (addr.startsWith('10.')) return 1;
-    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(addr)) return 2;
-    return 3;
+  const score = (item) => {
+    const addr = item.address;
+    const virtualPenalty = isVirtualOrProxyAddress(item.iface, addr) ? 10 : 0;
+    let subnetScore = 3;
+    if (addr.startsWith('192.168.')) subnetScore = 0;
+    else if (addr.startsWith('10.')) subnetScore = 1;
+    else if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(addr)) subnetScore = 2;
+    return virtualPenalty + subnetScore;
   };
-  addresses.sort((a, b) => score(a.address) - score(b.address));
+  addresses.sort((a, b) => score(a) - score(b));
   return addresses;
 }
 
