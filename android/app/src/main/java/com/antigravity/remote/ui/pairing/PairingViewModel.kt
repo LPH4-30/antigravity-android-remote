@@ -316,6 +316,31 @@ class PairingViewModel(
         _uiState.update { it.copy(createdHostName = null, createdHostCommand = null) }
     }
 
+    fun deleteRelayHost(hostId: String) {
+        val account = _uiState.value.relayAccount ?: return
+        scope.launch {
+            _uiState.update { it.copy(isRelayBusy = true, errorMessage = null) }
+            relayApiClient.deleteHost(account.relayUrl, account.token, hostId)
+                .onSuccess {
+                    _uiState.update { state ->
+                        state.copy(
+                            isRelayBusy = false,
+                            relayHosts = state.relayHosts.filterNot { it.id == hostId },
+                            statusMessage = "已删除该电脑绑定记录"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isRelayBusy = false,
+                            errorMessage = err.message ?: "删除主机失败，请重试"
+                        )
+                    }
+                }
+        }
+    }
+
     fun signOutRelayAccount() {
         val account = _uiState.value.relayAccount
         credentialsStore.clearRelayAccount()

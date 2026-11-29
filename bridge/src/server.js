@@ -62,7 +62,7 @@ export function createBridgeServer(options = {}) {
       quotaFile: config.quotaFile,
       quotaUrl: config.quotaUrl,
       quotaCommand: config.quotaCommand,
-      enableAgyCli: options.enableAgyCli ?? config.driver !== 'mock',
+      enableAgyCli: options.enableAgyCli ?? (config.driver !== 'mock' && !options.driverInstance),
       fetchImpl: options.quotaFetchImpl,
     });
   const swarmMonitor = new SwarmMonitor(config.brainDir);
@@ -174,8 +174,11 @@ export function createBridgeServer(options = {}) {
           resolve();
         });
       });
-      // Kick off non-blocking Desktop project discovery
+      // Kick off non-blocking Desktop project discovery & delayed real-time quota warmup
       desktopMonitor.refreshDesktopMetadata().catch(() => {});
+      if (quotaProvider.isConfigured()) {
+        setTimeout(() => quotaProvider.warmup(), 1500).unref();
+      }
       tunnelManager.setLocalPort(config.port);
       relayClient.setLocalPort(config.port);
       if (tunnelManager.enabled) {

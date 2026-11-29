@@ -352,6 +352,15 @@ export class QuotaProvider {
     return this.getMode() !== 'none';
   }
 
+  /**
+   * Fires a non-blocking background fetch at bridge startup so the first mobile
+   * request gets an instant cached snapshot without waiting on CLI latency.
+   */
+  warmup() {
+    if (!this.isConfigured()) return;
+    this.getSnapshot({ forceRefresh: true }).catch(() => {});
+  }
+
   async getSnapshot({ forceRefresh = false } = {}) {
     const mode = this.getMode();
     if (mode === 'none') {
@@ -369,8 +378,20 @@ export class QuotaProvider {
     }
 
     const nowMs = this.nowFn();
-    if (!forceRefresh && this._cache && nowMs < this._cache.expiresAt) {
-      return this._cache.snapshot;
+    if (!forceRefresh && this._cache) {
+      if (nowMs < this._cache.expiresAt) {
+        return this._cache.snapshot;
+      }
+      // Stale-while-revalidate: return last known good snapshot immediately and refresh in background
+      if (this._cache.snapshot?.available) {
+        if (!this._inflight) {
+          this._inflight = this._fetchSnapshot(mode, nowMs).finally(() => {
+            this._inflight = null;
+          });
+          this._inflight.catch(() => {});
+        }
+        return this._cache.snapshot;
+      }
     }
 
     // Coalesce concurrent refreshes so multiple mobile polls never spawn duplicate CLI processes

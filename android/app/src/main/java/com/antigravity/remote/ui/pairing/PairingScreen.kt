@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
@@ -98,6 +99,7 @@ fun PairingScreen(
     var showManualCard by remember { mutableStateOf(false) }
     var showUriPanel by remember { mutableStateOf(false) }
     var showEmailLoginDialog by remember { mutableStateOf(false) }
+    var pendingDeleteHost by remember { mutableStateOf<RelayHostDto?>(null) }
 
     val qrScannerLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val scanned = result.contents?.trim()
@@ -265,7 +267,7 @@ fun PairingScreen(
                         }
 
                         Text(
-                            text = "出门 5G 远程使用：登录后点击「绑定新电脑」在电脑运行一条命令即可上线",
+                            text = "此登录仅用于中转服绑定与隔离你的个人电脑（与电脑上 Antigravity 本身的账号相互独立），登录后点「绑定新电脑」在电脑运行一条命令即可 5G 远程连回",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -376,7 +378,8 @@ fun PairingScreen(
                                     RelayHostRow(
                                         host = host,
                                         isConnecting = state.connectingHostId == host.id,
-                                        onConnect = { viewModel.connectRelayHost(host) }
+                                        onConnect = { viewModel.connectRelayHost(host) },
+                                        onDelete = { pendingDeleteHost = host }
                                     )
                                 }
                             }
@@ -749,6 +752,38 @@ fun PairingScreen(
         )
     }
 
+    if (pendingDeleteHost != null) {
+        val target = pendingDeleteHost!!
+        AlertDialog(
+            onDismissRequest = { pendingDeleteHost = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("删除已绑定的电脑？", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    text = "将从中转账号中移除「${target.name}」。如果该电脑仍在运行，需要重新生成绑定命令才能再次通过公网连接。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteHost = null
+                        viewModel.deleteRelayHost(target.id)
+                    }
+                ) {
+                    Text("确认删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteHost = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
     if (showEmailLoginDialog) {
         RelayEmailAuthDialog(
             relayUrl = state.relayUrlInput,
@@ -771,7 +806,8 @@ fun PairingScreen(
 private fun RelayHostRow(
     host: RelayHostDto,
     isConnecting: Boolean,
-    onConnect: () -> Unit
+    onConnect: () -> Unit,
+    onDelete: () -> Unit = {}
 ) {
     val palette = LocalPlayfulPalette.current
     Surface(
@@ -843,6 +879,17 @@ private fun RelayHostRow(
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                 )
             }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "删除主机",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
@@ -911,7 +958,7 @@ private fun RelayEmailAuthDialog(
                     contentPadding = PaddingValues(0.dp)
                 ) {
                     Text(
-                        text = if (isRegisterMode) "已有账号？切换到登录" else "首次使用？创建管理员账号",
+                        text = if (isRegisterMode) "已有账号？切换到登录" else "还没有账号？注册新账号",
                         style = MaterialTheme.typography.labelMedium
                     )
                 }

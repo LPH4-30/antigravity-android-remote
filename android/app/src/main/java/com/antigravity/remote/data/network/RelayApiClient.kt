@@ -180,6 +180,30 @@ class RelayApiClient(
         )
     }
 
+    suspend fun deleteHost(
+        relayUrl: String,
+        relayToken: String,
+        hostId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url("${normalizeBaseUrl(relayUrl)}/api/hosts/$hostId")
+                .delete()
+                .header("Authorization", "Bearer $relayToken")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val raw = response.body?.string().orEmpty()
+                    val msg = runCatching { ProtocolJson.decodeFromString<RelayErrorResponse>(raw).error }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "删除主机失败 (${response.code})"
+                    error(msg)
+                }
+            }
+        }
+    }
+
     suspend fun logout(relayUrl: String, relayToken: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val request = Request.Builder()
