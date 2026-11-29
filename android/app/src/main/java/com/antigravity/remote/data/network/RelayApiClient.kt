@@ -63,6 +63,18 @@ data class RelayConnectHostResponseDto(
 )
 
 @Serializable
+data class RelayCreateHostResponseDto(
+    val host: RelayHostDto = RelayHostDto(),
+    val hostToken: String = "",
+    val connectCommand: String = ""
+)
+
+@Serializable
+private data class RelayCreateHostRequest(
+    val name: String = "我的电脑"
+)
+
+@Serializable
 private data class RelayEmailAuthRequest(
     val email: String,
     val password: String,
@@ -134,6 +146,23 @@ class RelayApiClient(
 
     suspend fun listHosts(relayUrl: String, relayToken: String): Result<RelayHostsResponseDto> =
         executeJson(normalizeBaseUrl(relayUrl), "/api/hosts", method = "GET", token = relayToken)
+
+    suspend fun createHost(
+        relayUrl: String,
+        relayToken: String,
+        name: String = "我的电脑"
+    ): Result<RelayCreateHostResponseDto> {
+        val body = ProtocolJson.encodeToString(
+            RelayCreateHostRequest(name = name.trim().ifBlank { "我的电脑" })
+        )
+        return executeJson(
+            baseUrl = normalizeBaseUrl(relayUrl),
+            path = "/api/hosts",
+            method = "POST",
+            token = relayToken,
+            bodyJson = body
+        )
+    }
 
     suspend fun connectHost(
         relayUrl: String,

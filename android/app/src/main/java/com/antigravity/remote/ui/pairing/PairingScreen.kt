@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -65,6 +66,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -353,7 +356,7 @@ fun PairingScreen(
                             }
                         } else if (state.relayHosts.isEmpty()) {
                             Text(
-                                text = "当前账号下暂无绑定的电脑主机。你可以先直接点击下方「扫码配对电脑」。",
+                                text = "当前账号下暂无绑定的电脑主机。若要 5G/公网远程连接，请先点击下方「绑定新电脑」生成专属命令并在电脑上运行一次；若手机与电脑在同一 Wi-Fi，也可直接局域网扫码配对。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -366,6 +369,34 @@ fun PairingScreen(
                                         onConnect = { viewModel.connectRelayHost(host) }
                                     )
                                 }
+                            }
+                        }
+
+                        PlayfulPillButton(
+                            onClick = { viewModel.createRelayHost("我的电脑") },
+                            enabled = !state.isCreatingRelayHost,
+                            containerColor = palette.coral,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            shadowOffset = 3.dp,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (state.isCreatingRelayHost) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("正在生成公网绑定命令…", style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Computer,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("绑定新电脑（生成公网命令）", style = MaterialTheme.typography.labelLarge)
                             }
                         }
 
@@ -391,7 +422,7 @@ fun PairingScreen(
                                 modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("扫码配对新电脑", style = MaterialTheme.typography.labelLarge)
+                            Text("局域网扫码配对电脑", style = MaterialTheme.typography.labelLarge)
                         }
                     }
 
@@ -629,6 +660,83 @@ fun PairingScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (!state.createdHostCommand.isNullOrBlank()) {
+        var copied by remember(state.createdHostCommand) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = viewModel::dismissCreatedHostDialog,
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "在电脑上运行此命令完成公网绑定",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "1. 打开电脑端的 bridge 目录终端；\n2. 粘贴运行下方命令（首次绑定会自动记住，以后直接常驻重连）；\n3. 回到手机点击「我已运行，刷新列表」即可 5G 公网一键连接。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.createdHostCommand.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    PlayfulPillButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(state.createdHostCommand.orEmpty()))
+                            copied = true
+                        },
+                        containerColor = if (copied) palette.mintTint else palette.butterTint,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shadowOffset = 2.dp,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = if (copied) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (copied) "已复制到剪贴板" else "一键复制绑定命令",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.dismissCreatedHostDialog()
+                        viewModel.refreshRelayHosts()
+                    }
+                ) {
+                    Text("我已运行，刷新列表")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissCreatedHostDialog) {
+                    Text("关闭")
+                }
+            }
+        )
     }
 
     if (showEmailLoginDialog) {

@@ -37,7 +37,10 @@ data class PairingUiState(
     val relayAccount: RelayAccount? = null,
     val relayHosts: List<RelayHostDto> = emptyList(),
     val isRelayBusy: Boolean = false,
-    val connectingHostId: String? = null
+    val connectingHostId: String? = null,
+    val isCreatingRelayHost: Boolean = false,
+    val createdHostName: String? = null,
+    val createdHostCommand: String? = null
 )
 
 class PairingViewModel(
@@ -277,6 +280,40 @@ class PairingViewModel(
                     }
                 }
         }
+    }
+
+    fun createRelayHost(hostName: String = "我的电脑") {
+        val account = _uiState.value.relayAccount ?: return
+        scope.launch {
+            _uiState.update { it.copy(isCreatingRelayHost = true, errorMessage = null) }
+            relayApiClient.createHost(account.relayUrl, account.token, hostName)
+                .onSuccess { resp ->
+                    val cmd = resp.connectCommand.ifBlank {
+                        "node src/index.js --relay ${account.relayUrl.trimEnd('/')} --host-token ${resp.hostToken}"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isCreatingRelayHost = false,
+                            createdHostName = resp.host.name.ifBlank { hostName },
+                            createdHostCommand = cmd,
+                            errorMessage = null
+                        )
+                    }
+                    refreshRelayHosts()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCreatingRelayHost = false,
+                            errorMessage = err.message ?: "生成电脑绑定命令失败，请重试"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun dismissCreatedHostDialog() {
+        _uiState.update { it.copy(createdHostName = null, createdHostCommand = null) }
     }
 
     fun signOutRelayAccount() {
