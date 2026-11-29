@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Registers Antigravity Desktop Companion Bridge to run silently and independently
   in the background at Windows logon with automatic crash recovery and reconnect
@@ -87,13 +87,39 @@ WshShell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hid
 "@
 Set-Content -Path $VbsLauncher -Value $VbsBody -Encoding Unicode
 
+# Try registering a Windows Scheduled Task when running elevated; fall back cleanly to
+# per-user Startup folder + WMI detached process spawn (zero admin needed).
+$TaskName = "AntigravityRemoteBridge"
+$TaskRegistered = $false
+try {
+    $Action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$VbsLauncher`""
+    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    $Settings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -RestartCount 999 `
+        -RestartInterval (New-TimeSpan -Minutes 1) `
+        -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Force -ErrorAction Stop | Out-Null
+    $TaskRegistered = $true
+} catch {
+    $TaskRegistered = $false
+}
+
 Write-Host "[OK] Registered independent Windows logon autostart service (no admin needed):" -ForegroundColor Green
 Write-Host "     Startup launcher  : $VbsLauncher"
+if ($TaskRegistered) {
+    Write-Host "     Scheduled task    : $TaskName (detached system host)"
+}
 Write-Host "     Working directory : $BridgeDir"
 Write-Host "     Log file          : $LogFile"
 
 if ($StartNow) {
     # Stop any existing supervisor or bridge process on the target port cleanly
+    if ($TaskRegistered) {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    }
     if (Test-Path $PidFile) {
         $oldSupPid = (Get-Content -Path $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
         if ($oldSupPid -and ($oldSupPid -match '^\d+$')) {
@@ -108,7 +134,25 @@ if ($StartNow) {
     }
     Start-Sleep -Milliseconds 600
 
-    Start-Process -FilePath "wscript.exe" -ArgumentList "`"$VbsLauncher`"" -WindowStyle Hidden
+    if ($TaskRegistered) {
+        Start-ScheduledTask -TaskName $TaskName
+    } else {
+        # Spawn via Win32_Process.Create so the supervisor is hosted by WMI and
+        # completely detached from any calling terminal or IDE job object.
+        $wmiCmd = "wscript.exe `"$VbsLauncher`""
+        $spawned = $false
+        try {
+            $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $wmiCmd } -ErrorAction Stop
+            if ($res.ReturnValue -eq 0) {
+                $spawned = $true
+            }
+        } catch {
+            $spawned = $false
+        }
+        if (-not $spawned) {
+            Start-Process -FilePath "wscript.exe" -ArgumentList "`"$VbsLauncher`"" -WindowStyle Hidden
+        }
+    }
 
     $healthy = $false
     for ($i = 0; $i -lt 16; $i++) {

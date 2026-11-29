@@ -12,6 +12,13 @@ $BridgeDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PidFile = Join-Path (Join-Path $BridgeDir ".data") "autostart-supervisor.pid"
 $StartupDir = [Environment]::GetFolderPath("Startup")
 $VbsLauncher = Join-Path $StartupDir "AntigravityRemoteBridge.vbs"
+$TaskName = "AntigravityRemoteBridge"
+
+if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+    Write-Host "[OK] Removed Windows Scheduled Task: $TaskName" -ForegroundColor Green
+}
 
 if (Test-Path $VbsLauncher) {
     Remove-Item -Path $VbsLauncher -Force
